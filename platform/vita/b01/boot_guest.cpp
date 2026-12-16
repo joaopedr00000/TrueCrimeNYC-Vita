@@ -394,15 +394,15 @@ bool flush_commands(uint8_t* base){
 // NTSC city submission, thiscall with three stack arguments. Cache only
 // the uncomposited 3D background. The guest still polls input and draws
 // its UI every frame. Never skip a partially consumed frame or a mission.
-X86_EXTERN_FUNC(__imp__sub_0014B400);
-X86_FUNC(sub_0014B400) {
+X86_EXTERN_FUNC(__imp__sub_0014B390);
+X86_FUNC(sub_0014B390) {
     if(!frame_bytes&&threads&&!threads->mission_started&&X86_MEM32(ctx.esp)==0xa76c2&&
        presenter.reuse_background()){
         done(ctx,0,3);return;
     }
     const auto start=Clock::now();
     const auto previous_draw=stats.draw;
-    __imp__sub_0014B400(ctx,base);
+    __imp__sub_0014B390(ctx,base);
     const auto elapsed=FrameStats::elapsed(start);
     const auto nested=stats.draw>=previous_draw?stats.draw-previous_draw:0;
     if(elapsed>nested)stats.submission+=elapsed-nested;
