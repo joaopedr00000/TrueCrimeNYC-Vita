@@ -26,7 +26,7 @@ void x86_kernel(X86Context& ctx,uint8_t* base,uint32_t ordinal){
     uint32_t ret=0;
     auto* t=reinterpret_cast<vita_guest::PageTable*>(base);
     if(auto* p=t->span(ctx.esp,4))std::memcpy(&ret,p,4);
-    if(ordinal==301){std::fprintf(out,"[build=B12] dispatch ordinal=301 guest=%08x\n",ret);std::fflush(out);}
+    if(ordinal==301){std::fprintf(out,"[build=B13] dispatch ordinal=301 guest=%08x\n",ret);std::fflush(out);}
     if(threads && threads->dispatch(ctx,ordinal))return;
     stop("kernel_export_unimplemented",ret,ordinal);
 }
@@ -48,14 +48,14 @@ int main(int argc,char** argv){
 #ifdef __vita__
     (void)argc; (void)argv;
     sceIoMkdir("ux0:data/TrueCrimeNYC",0777);
-    out=std::fopen("ux0:data/TrueCrimeNYC/boot-b12.log","w");
+    out=std::fopen("ux0:data/TrueCrimeNYC/boot-b13.log","w");
     if(!out)return 1;
     const char* path="ux0:data/TrueCrimeNYC/default.xbe";
 #else
     if(argc!=2){std::fprintf(stderr,"usage: boot_guest /path/to/default.xbe\n");return 1;}
     const char* path=argv[1];
 #endif
-    std::fprintf(out,"[build=B12] native_entry revision=b12-status-301-log-v2\n");
+    std::fprintf(out,"[build=B13] native_entry revision=b13-files-v1\n");
     std::fflush(out);
     int status=1;
     try{
@@ -69,7 +69,7 @@ int main(int argc,char** argv){
                 image.title,image.entry,image.preload_count,image.import_count);
             std::fflush(out);
             X86Context ctx{};auto* base=image.base();ctx.esp=image.stack_top;
-            tcnyc::vita::BootThreads runtime;threads=&runtime;
+            tcnyc::vita::BootThreads runtime;runtime.set_game_path(path);threads=&runtime;
             if(!runtime.init(base,out,ctx,image.stack_top,image.stack_top-0xd0001000u))throw Stop{2};
             bool abort=false;
             try{X86_PUSH32(0);x86_icall(ctx,base,image.entry);}
