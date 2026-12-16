@@ -45,3 +45,7 @@ References: https://docs.vitasdk.org/group__SceSysmemUser.html ; https://docs.vi
 - Local Clang ASan/UBSan: core_test.cpp returned 29 checks passed; workload_test.cpp returned success (4096 jobs, PCM saturation and texture sizes). These are desktop correctness checks, not hardware performance.
 - Real integration still requires a legally owned matching default.xbe, an ARMv7 build, auditing raw guest pointers and dynamic memory commitment, GPU context/surfaces and shaders, DMR/CapUnlocker capability checks, audio/video and original game state/timing validation. The region mapper does not yet replace memory.cpp.
 - No claim of 30 FPS, <1 ms audio, shader throughput, or RAM peak is made until measured on hardware. Overclocking must be configured by the console owner and increases heat/power and may shorten lifespan.
+
+## B36 experimental optimization pass
+
+See the root README for status and [B30](B30.md) for private build instructions. B36 targets lower RAM use during missions, fewer texture reuploads and reduced redundant vertex skinning. The guest optimization level defaults to `-O2` with `-O1` fallback. No hardware benchmark or gameplay validation yet.

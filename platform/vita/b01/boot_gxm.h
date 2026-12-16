@@ -35,7 +35,7 @@ class NativeScene {
     };
     vita2d_texture* city_=nullptr;
     bool cached_=false,world_=false;
-    bool drawing_=false,record_=false;
+    bool drawing_=false,record_=false,pressure_=false;
     static unsigned spread(unsigned x){
         x=(x|(x<<8))&0x00ff00ff;
         x=(x|(x<<4))&0x0f0f0f0f;
@@ -72,9 +72,10 @@ class NativeScene {
             }
             if(same&&e.tag==tag){dst=e.image;e.frame=frame_;return true;}
             const unsigned size=t.palette?bytes*4:bytes;
-            if(size>textures-resident_)return false;
+            if(size>textures-resident_){pressure_=true;return false;}
+            const unsigned aligned=(size+63u)&~63u;
+            if(aligned>textures-resident_){pressure_=true;return false;}
             auto* data=arena_+geometry+ui+resident_;
-            resident_+=(size+63)&~63u;
             SceGxmTextureFormat fmt=SCE_GXM_TEXTURE_FORMAT_A8R8G8B8;
             if(t.blocks){
                 const unsigned w=(t.w+3)/4,h=(t.h+3)/4,edge=std::min(w,h);
@@ -94,6 +95,7 @@ class NativeScene {
                 }
             }
             if(sceGxmTextureInitSwizzled(&dst,data,fmt,t.w,t.h,1)<0)return false;
+            resident_+=aligned;
             sceGxmTextureSetUAddrMode(&dst,SCE_GXM_TEXTURE_ADDR_REPEAT);
             sceGxmTextureSetVAddrMode(&dst,SCE_GXM_TEXTURE_ADDR_REPEAT);
         }else{
@@ -101,9 +103,9 @@ class NativeScene {
             // independent minification filtering on GXM. Expand font alpha
             // explicitly so the A4R4G4B4 and A8 paths agree with the host.
             const unsigned stride=(t.w+7)&~7u,size=stride*t.h*4;
-            if(size>ui-linear_)return false;
+            const unsigned aligned=(size+63u)&~63u;
+            if(aligned>ui-linear_)return false;
             auto* data=arena_+geometry+linear_;
-            linear_+=(size+63)&~63u;
             for(unsigned y=0;y<t.h;++y){
                 auto* row=reinterpret_cast<uint32_t*>(data)+stride*y;
                 const auto* src=t.src+y*t.pitch;
@@ -112,6 +114,7 @@ class NativeScene {
                 std::fill(row+t.w,row+stride,row[t.w-1]);
             }
             if(sceGxmTextureInitLinear(&dst,data,SCE_GXM_TEXTURE_FORMAT_A8R8G8B8,t.w,t.h,1)<0)return false;
+            linear_+=aligned;
             sceGxmTextureSetUAddrMode(&dst,SCE_GXM_TEXTURE_ADDR_CLAMP);
             sceGxmTextureSetVAddrMode(&dst,SCE_GXM_TEXTURE_ADDR_CLAMP);
         }
@@ -157,6 +160,9 @@ public:
     bool can_reuse()const{return cached_;}
     unsigned capacity()const{return active()?geometry+ui+textures:0;}
     unsigned used()const{return vb_+linear_+resident_;}
+    unsigned resident_bytes()const{return resident_;}
+    unsigned geometry_bytes()const{return vb_;}
+    unsigned ui_bytes()const{return linear_;}
     bool active()const{return ctx_!=nullptr;}
     bool start(){
         // Leave room for libvita2d color/depth surfaces, status screen
@@ -190,8 +196,9 @@ public:
         world_=false;
         if(!reuse){
             cached_=false;
-            if(resident_>textures/2){
-                resident_=0;
+            // Retain more streamed textures; recycle only after the GPU fence.
+            if(pressure_||resident_>textures-textures/4){
+                pressure_=false;resident_=0;
                 for(auto& e:cache_)e.src=nullptr;
             }
         }

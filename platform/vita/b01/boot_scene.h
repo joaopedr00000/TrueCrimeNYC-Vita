@@ -142,15 +142,23 @@ public:
 #ifdef TCNYC_USE_GXM
         if(native.active()){
             const auto prefix=std::min(run_,2u);
-            auto point=[&](unsigned i){
+            auto decode_point=[&](unsigned i){
                 if(i<prefix)return tail_[2-prefix+i];
                 const auto j=i-prefix;
                 return unpack(p+j*stride,skin?skin+12*j:nullptr);
             };
-            native.strip(tex,matrix(),n+prefix,point,depth_write,opaque);
-            if(n+prefix>2)triangles+=n+prefix-2;
-            const auto last=point(prefix+n-1);
-            if(prefix+n>=2)tail_[0]=point(prefix+n-2);
+            const unsigned total=prefix+n;
+            const auto last=decode_point(total-1);
+            const auto previous=total>=2?decode_point(total-2):Point{};
+            // Avoid recalculating skinning for the two strip carry vertices.
+            auto point=[&](unsigned i){
+                if(i==total-1)return last;
+                if(total>=2&&i==total-2)return previous;
+                return decode_point(i);
+            };
+            native.strip(tex,matrix(),total,point,depth_write,opaque);
+            if(total>2)triangles+=total-2;
+            if(total>=2)tail_[0]=previous;
             tail_[1]=last;run_+=n;
             return;
         }

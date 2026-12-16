@@ -162,6 +162,11 @@ public:
         for(auto& b:blocks_)b=Block{};
         allocated_=capacity_=0;
     }
+    // Trim only immutable cache blocks; keep file positions and handles intact.
+    void trim_cache(uint32_t blocks){
+        capacity_=std::min(capacity_,blocks);
+        while(allocated_>capacity_)blocks_[--allocated_]=Block{};
+    }
     uint32_t cached_bytes()const{return allocated_*block_size;}
     uint32_t hits()const{return hits_;}
     uint32_t misses()const{return misses_;}

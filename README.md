@@ -27,6 +27,13 @@
 > [!IMPORTANT]
 > **No game assets are included.** You must provide the files from your own legally acquired copy of the Xbox game. The launcher detects the supported US NTSC and European PAL discs (standard, French/Spanish/Italian, and German) by checking their Xbox executable. This is an unofficial fan project, not affiliated with or endorsed by Activision or the original developers.
 
+
+## PS Vita — B36 experimental (source)
+
+The Vita port targets the original US Xbox disc, uses the original menu and a native GXM renderer at 960×544 via libvita2d. It is not a finished or verified playable release. B36 adds a 4 MiB immutable file-cache limit when missions begin (12 MiB at boot), aligned CDRAM bounds and pressure-driven recycling after GPU completion, reuse of the final two decoded strip vertices, and an experimental `-O2` guest build (fallback `-DTCNYC_GUEST_OPT=-O1`). The logs separate physical/virtual backing, texture residency, geometry and UI bytes. DMR and CapUnlocker remain optional; guest execution is still serialized. No measured FPS or memory savings on physical hardware are claimed; 30 FPS is a target, not a result. Audio and some rendering effects remain incomplete.
+
+Build privately from your own matching `default.xbe` using [the Vita build instructions](platform/vita/b01/B30.md) and [native renderer setup](platform/vita/b01/B33.md). The public CI builds the open bridge and synthetic tests only, not a game VPK. Logs: `ux0:data/TrueCrimeNYC/boot-b36.log`.
+
 ## What is this?
 
 **NYC REEDux** is an unofficial native PC port of *True Crime: New York City* (US NTSC and European PAL discs, including Fr/Es/It and German) from the original Xbox release. The game is statically recompiled to C++ and runs directly on **Windows (Direct3D 12 and Vulkan)** and **Linux (Vulkan)** — no emulator and no Proton.

@@ -20,7 +20,11 @@ add_executable(tcnyc_entry_checkpoint ../boot_guest.cpp "${REPO}/sdk/runtime/ker
 target_include_directories(tcnyc_entry_checkpoint PRIVATE "${REPO}/sdk/runtime" "${TCNYC_GENERATED_DIR}")
 target_compile_features(tcnyc_entry_checkpoint PRIVATE cxx_std_17)
 target_compile_definitions(tcnyc_entry_checkpoint PRIVATE TCNYC_VITA_SEGMENTED=1)
-target_compile_options(tcnyc_entry_checkpoint PRIVATE -O1)
+set(TCNYC_GUEST_OPT "-O2" CACHE STRING "Guest optimization level; use -O1 for low-memory builds")
+if(NOT TCNYC_GUEST_OPT MATCHES "^-O[12]$")
+  message(FATAL_ERROR "TCNYC_GUEST_OPT must be -O1 or -O2")
+endif()
+target_compile_options(tcnyc_entry_checkpoint PRIVATE ${TCNYC_GUEST_OPT})
 set_source_files_properties(../boot_guest.cpp PROPERTIES COMPILE_OPTIONS "-O3")
 if(TCNYC_HOST_ENTRY)
   find_package(Threads REQUIRED)
@@ -41,6 +45,6 @@ else()
   target_link_libraries(tcnyc_entry_checkpoint PRIVATE SceIofilemgr_stub SceKernelThreadMgr_stub SceAppMgr_stub SceDisplay_stub SceSysmem_stub SceGxm_stub ScePower_stub SceCtrl_stub m)
   vita_create_self(entry-checkpoint.self tcnyc_entry_checkpoint)
   # Generated from the user's local XBE. Keep this build outside the checkout.
-  vita_create_vpk(TCNYC-B35.vpk TCNYC0030 entry-checkpoint.self
-    VERSION 00.35 NAME "True Crime - New York City")
+  vita_create_vpk(TCNYC-B36.vpk TCNYC0030 entry-checkpoint.self
+    VERSION 00.36 NAME "True Crime - New York City")
 endif()
