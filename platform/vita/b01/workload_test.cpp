@@ -8,7 +8,8 @@ int main(){
     JobBatch batch(4096);std::array<std::atomic<unsigned>,4096> seen{};for(auto& s:seen)s.store(0);
     std::array<std::thread,4> workers;
     for(auto& w:workers)w=std::thread([&]{uint32_t i;while(batch.claim(i))seen[i].fetch_add(1);});
-    for(auto& w:workers)w.join();for(auto& s:seen)if(s.load()!=1)return 1;
+    for(auto& w:workers)w.join();
+    for(auto& s:seen)if(s.load()!=1)return 1;
     uint32_t extra;if(batch.claim(extra))return 2;
     int16_t a[]={32767,-32768,300,-300},b[]={1,-1,-100,100},out[4]{};mix_pcm16(a,b,out,4);
     if(out[0]!=32767||out[1]!=-32768||out[2]!=200||out[3]!=-200)return 3;

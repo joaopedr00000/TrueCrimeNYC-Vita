@@ -2,6 +2,8 @@
 #pragma once
 #include "cpu/x86_ops.h"
 #include "boot_files.h"
+#include "boot_dispatch.h"
+#include "kernel/crypto.h"
 #include <array>
 #include <atomic>
 #include <vector>
@@ -14,6 +16,7 @@
 #include <new>
 #ifdef __vita__
 #include <psp2/kernel/threadmgr.h>
+#include <psp2/kernel/cpu.h>
 #else
 #include <thread>
 #include <chrono>
@@ -39,6 +42,12 @@ class BootThreads {
     };
     std::array<Worker,slots> workers_{};
     BootFiles files_;
+    BootObjects objects_;
+    std::array<BootApcs,slots> apcs_{};
+    std::array<uint32_t,slots> priorities_{};
+    uint64_t started_=0;
+    uint32_t references_=0;
+    BootApcs& pending(const X86Context& ctx){return apcs_.at((ctx.fs_base-sys_base)/4096);}
     std::vector<uint8_t> backing_;
     uint8_t* base_=nullptr; FILE* log_=nullptr;
     std::atomic_flag gate_=ATOMIC_FLAG_INIT;
@@ -49,9 +58,9 @@ class BootThreads {
     struct Irq {uint32_t object=0,routine=0,context=0,irq=0;bool connected=false;};
     std::array<Irq,16> irq_{};
     struct Contiguous {uint32_t offset=0,size=0;std::unique_ptr<uint8_t[]> storage;std::vector<uint8_t> persistent;};
-    std::array<Contiguous,128> contiguous_{};
+    std::vector<Contiguous> contiguous_;
     static constexpr uint32_t physical_size=192u<<20,physical_budget=96u<<20;
-    uint32_t physical_used_=0;
+    uint32_t physical_used_=0,cache_pages_=16;
     uint32_t alloc_contiguous(uint32_t len,uint32_t lo,uint32_t hi,uint32_t alignment){
         if(len>physical_budget)return 0;
         len=std::max(4096u,(len+4095u)&~4095u);
@@ -61,7 +70,13 @@ class BootThreads {
         if(lo>hi||uint64_t(lo)+len>uint64_t(hi)+1||len>physical_budget-physical_used_)return 0;
         Contiguous* slot=nullptr;
         for(auto& r:contiguous_)if(!r.size){slot=&r;break;}
-        if(!slot)return 0;
+        if(!slot){
+            // Small streams can occupy many more than 128 independent pages.
+            // Each live record consumes at least one page of the same budget.
+            if(contiguous_.size()>=physical_budget/4096)return 0;
+            contiguous_.emplace_back();
+            slot=&contiguous_.back();
+        }
         uint32_t offset=(hi+1-len)&~(alignment-1);
         while(offset>=lo){
             bool conflict=false;
@@ -261,6 +276,7 @@ class BootThreads {
             }catch(const ThreadExit& e){std::fprintf(log_,"[bound=unknown] thread_exit id=%x status=%08x\n",id(w.index),e.status);}
             catch(...){w.result=2;stopping_.store(true,std::memory_order_release);}
         }
+        write(ethread(w.index)+4,1);
         unlock();
     }
 #ifdef __vita__
@@ -268,7 +284,14 @@ class BootThreads {
 #endif
     bool launch(Worker& w){
 #ifdef __vita__
-        w.native=sceKernelCreateThread("tcnyc_guest",native_entry,0x10000100,512*1024,0,0,nullptr);
+        SceIoStat stat{};
+        const bool extended=sceIoGetstat("ux0:data/TrueCrimeNYC/core4.enable",&stat)>=0;
+        const int mask=extended?(SCE_KERNEL_CPU_MASK_USER_ALL|SCE_KERNEL_CPU_MASK_SYSTEM):0;
+        w.native=sceKernelCreateThread("tcnyc_guest",native_entry,0x10000100,512*1024,0,mask,nullptr);
+        if(extended){
+            std::fprintf(log_,"[build=B30] optional_core4 create=%08x\n",unsigned(w.native));
+            if(w.native<0)w.native=sceKernelCreateThread("tcnyc_guest",native_entry,0x10000100,512*1024,0,0,nullptr);
+        }
         if(w.native<0)return false;
         Worker* ptr=&w;const int rc=sceKernelStartThread(w.native,sizeof(ptr),&ptr);
         if(rc<0){sceKernelDeleteThread(w.native);w.native=-1;return false;}return true;
@@ -276,7 +299,44 @@ class BootThreads {
         try{w.native=std::thread([&w]{w.owner->run(w);});return true;}catch(...){return false;}
 #endif
     }
+    static uint32_t dos_error(uint32_t status){
+            uint32_t dos=0;
+            switch(status){
+                case 0:break;case 0x103:dos=997;break;case 0x102:dos=1460;break;
+                case 0xc000000f:case 0xc0000034:dos=2;break;
+                case 0xc000003a:dos=3;break;
+                case 0xc0000022:case 0xc0000121:case 0xc00000ba:dos=5;break;
+                case 0xc0000008:dos=6;break;case 0xc0000017:dos=8;break;
+                case 0x80000006:dos=18;break;case 0xc0000011:dos=38;break;
+                case 0xc00000bb:dos=50;break;case 0xc000000d:dos=87;break;
+                case 0xc0000002:dos=120;break;case 0xc0000023:dos=122;break;
+                case 0xc0000033:dos=123;break;case 0xc0000035:dos=183;break;
+                case 0xc0000103:dos=267;break;case 0xc000007f:dos=112;break;
+                case 0xc000009d:dos=1167;break;
+                default:dos=(status&0xc0000000u)?317:0;break;
+            }
+            return dos;
+    }
+    void yield_guest(){
+        unlock();sleep_tick();lock();
+        if(stopping_.load())throw ThreadExit{0xc0000120u};
+    }
+    uint64_t deadline(uint32_t addr){
+        if(!addr)return UINT64_MAX;
+        int64_t interval=0;std::memcpy(&interval,x86_guest_span(base_,addr,8),8);
+        if(interval<=0)return now_us()+(uint64_t(0)-uint64_t(interval))/10;
+        const auto epoch=std::chrono::system_clock::now().time_since_epoch();
+        const auto wall=std::chrono::duration_cast<std::chrono::microseconds>(epoch).count()+11644473600000000ll;
+        return now_us()+uint64_t(std::max<int64_t>(0,interval/10-wall));
+    }
 public:
+    unsigned run_apcs(X86Context& ctx){
+        if(*x86_guest_span(base_,ctx.fs_base+0x24,1))return 0;
+        const unsigned n=pending(ctx).drain(ctx,base_);
+        if(n){std::fprintf(log_,"[build=B30] apc_delivered count=%u owner=%08x\n",n,ctx.fs_base);std::fflush(log_);}
+        return n;
+    }
+    uint32_t allocate_contiguous(uint32_t n){return alloc_contiguous(n,0,0xffffffffu,4096);}
     void set_game_path(const char* path){files_.root_from_xbe(path);files_.mount_partitions();}
     bool init(uint8_t* base,FILE* log,X86Context& ctx,uint32_t initial_top,uint32_t initial_stack){
         base_=base;log_=log;auto* t=reinterpret_cast<vita_guest::PageTable*>(base);
@@ -284,7 +344,9 @@ public:
         backing_.resize(sys_bytes+stack_bytes+4095u);
         auto* p=reinterpret_cast<uint8_t*>((reinterpret_cast<uintptr_t>(backing_.data())+4095u)&~uintptr_t(4095u));
         if(!t->map(sys_base,p,sys_bytes)||!t->map(stack_base,p+sys_bytes,stack_bytes))return false;
+        started_=now_us();
         setup(ctx,0,initial_top,initial_stack,0);
+        objects_.add(base_,handle(0),BootObjects::thread_type,ethread(0));
         write(shutdown_head,shutdown_head);write(shutdown_head+4,shutdown_head);
         lock();return true;
     }
@@ -305,9 +367,67 @@ public:
         return result;
     }
     bool dispatch(X86Context& ctx,uint32_t ord){
+        write(0x80000380u,uint32_t((now_us()-started_)/1000));
         if(!pump(ctx))return false;
         auto a=[&](uint32_t i){return read(ctx.esp+4+4*i);};
         auto ret=[&](uint32_t value,uint32_t count){ctx.eax=value;ctx.esp+=4+4*count;};
+        if(ord>=335&&ord<=337){
+            // Use the same SHA context as the desktop save writer.
+            auto* state=x86_guest_span(base_,a(0),116);
+            if(ord==335)crypto::ShaInit(state);
+            if(ord==336)crypto::ShaUpdate(state,a(2)?x86_guest_span(base_,a(1),a(2)):nullptr,a(2));
+            if(ord==337)crypto::ShaFinal(state,x86_guest_span(base_,a(1),20));
+            ret(0,ord==335?1:ord==336?3:2);return true;
+        }
+        if(ord==246){
+            const uint32_t h=a(0),type=a(1),dest=a(2);
+            uint32_t body=0;
+            const auto status=pages().span(dest,4)?objects_.reference(h,type,read(ctx.fs_base+0x28),body):0xc0000005u;
+            if(!status)write(dest,body);
+            if(status||++references_<=8)std::fprintf(log_,"[build=B30] object_reference handle=%08x type=%08x body=%08x status=%08x\n",h,type,body,status);
+            std::fflush(log_);ret(status,3);return true;
+        }
+        if(ord==250){
+            if(!objects_.drop(ctx.ecx))return false;
+            ret(0,0);return true; // fastcall
+        }
+        if(ord==76){
+            auto* r=objects_.find(a(0),true);
+            uint32_t n=0;
+            const auto st=r&&r->type==BootObjects::file_type?
+                files_.volume(r->handle,a(1),x86_guest_span(base_,a(3),a(2)),a(2),n):BootObjects::invalid;
+            if(a(4))write(a(4),n);
+            ret(st,5);return true;
+        }
+        if(ord==143){
+            auto* r=objects_.find(a(0),true);
+            if(!r||r->type!=BootObjects::thread_type)return false;
+            auto& priority=priorities_[(r->body-ethread(0))/4096];
+            const auto old=priority;priority=a(1);ret(old,2);return true;
+        }
+        if(ord==232){
+            const uint32_t routine=a(0),iosb=a(1),st=read(iosb);
+            if(routine)BootApcs::invoke(ctx,base_,routine,dos_error(st),read(iosb+4),iosb);
+            ret(0,3);return true;
+        }
+        if(ord==99){
+            const bool alert=(a(1)&255)!=0;
+            const auto until=deadline(a(2));
+            for(;;){
+                if(alert&&run_apcs(ctx)){ret(0xc0,3);return true;}
+                if(now_us()>=until)break;
+                yield_guest();if(!pump(ctx))return false;
+            }
+            ret(0,3);return true;
+        }
+        if(ord==35){ret(cache_pages_,0);return true;}
+        if(ord==37){cache_pages_=a(0);ret(0,1);return true;}
+        if(ord==129||ord==130||ord==160||ord==161||ord==103){
+            auto* level=x86_guest_span(base_,ctx.fs_base+0x24,1);
+            const uint32_t prev=*level;
+            if(ord!=103)*level=uint8_t(ord==129||ord==130?2:ctx.ecx);
+            ret(ord==161?0:prev,0);return true;
+        }
         if(ord==44){
             const uint32_t line=a(0),out_irql=a(1);
             if(line>27){ret(0,2);return true;}
@@ -355,6 +475,8 @@ public:
             if(!w||stopping_.load()){ret(0xc0000017u,ord==255?10:5);return true;}
             w->owner=this;w->start=start;w->system=system;w->arg=arg;w->stack=stack;w->tls=tls;w->used=true;w->handle_open=h!=0;w->suspended.store(suspended);
             if(!launch(*w)){w->used=false;ret(0xc0000017u,ord==255?10:5);return true;}
+            objects_.add(base_,handle(w->index),BootObjects::thread_type,ethread(w->index));
+            if(!h)objects_.close(handle(w->index));
             if(h)write(h,handle(w->index));
             if(out_id)write(out_id,id(w->index));
             std::fprintf(log_,"[bound=unknown] native_thread_created ordinal=%u id=%x stack=%u tls=%u suspended=%d\n",ord,id(w->index),stack,tls,int(suspended));std::fflush(log_);
@@ -425,8 +547,9 @@ public:
             }
             auto* p=x86_guest_span(base_,dst,8);std::memcpy(p,&n,2);std::memcpy(p+2,&cap,2);write(dst+4,src);ret(0,2);return true;
         }
-        if(ord==202||ord==190){
-            const uint32_t hp=a(0),attrs=a(2),iosb=a(3),options=a(ord==202?5:8);
+        if(ord==202||ord==190||ord==210){
+            const bool query=ord==210;
+            const uint32_t hp=a(0),attrs=query?hp:a(2),iosb=query?0:a(3),options=query?0:a(ord==202?5:8);
             x86_guest_span(base_,hp,4);if(iosb)x86_guest_span(base_,iosb,8);
             x86_guest_span(base_,attrs,12);
             const uint32_t root=read(attrs),str=read(attrs+4);
@@ -436,22 +559,65 @@ public:
             std::string name;if(n)name.assign(reinterpret_cast<const char*>(x86_guest_span(base_,read(str+4),n)),n);
             if(name.find('\0')!=std::string::npos)return false;
             uint32_t handle=0;std::string resolved;bool created=false;
-            const auto status=files_.open(name,root,a(1),options,ord==202?1:a(7),handle,resolved,created);
+            auto status=files_.open(name,root,query?0x80:a(1),options,ord==190?a(7):1,handle,resolved,created);
+            if(query){
+                if(!status){
+                    uint32_t count=0;
+                    status=files_.info(handle,34,x86_guest_span(base_,a(1),56),56,count);
+                    files_.close(handle);
+                }
+                std::fprintf(log_,"[build=B30] query_attributes path=%s root=%08x status=%08x\n",name.c_str(),root,status);
+                ret(status,2);return true;
+            }
+            if(!status&&!objects_.add(base_,handle,BootObjects::file_type)){
+                files_.close(handle);status=BootObjects::full;
+            }
             if(!status)write(hp,handle);
             if(iosb){write(iosb,status);write(iosb+4,status?0:(created?2:1));}
             std::fprintf(log_,"[bound=unknown] file_open ordinal=%u path=%s resolved=%s access=%08x options=%08x status=%08x\n",ord,name.c_str(),resolved.c_str(),a(1),options,status);std::fflush(log_);
             ret(status,ord==202?6:9);return true;
         }
+        if(ord==207){
+            const uint32_t h=a(0),iosb=a(4),out=a(5),len=a(6),mask=a(8);
+            if(a(1)||a(2)||a(7)!=1)return false;
+            std::string pattern="*";
+            if(mask){
+                const auto n=read(mask)&65535;
+                if(n>255||n>(read(mask)>>16)){ret(0xc000000du,10);return true;}
+                if(n)pattern.assign(reinterpret_cast<char*>(x86_guest_span(base_,read(mask+4),n)),n);
+            }
+            uint32_t bytes=0;
+            const auto st=files_.directory(h,pattern,(a(9)&255)!=0,len?x86_guest_span(base_,out,len):nullptr,len,bytes);
+            if(iosb){write(iosb,st);write(iosb+4,bytes);}
+            ret(st,10);return true;
+        }
         if(ord==219||ord==236){
-            if(a(1)||a(2))return false; // async event/APC delivery not ported
+            const uint32_t h=a(0),event=a(1),apc=a(2),context=a(3);
+            auto* f=objects_.find(h);
+            auto* ev=objects_.find(event);
+            if(!f||f->type!=BootObjects::file_type||(event&&(!ev||ev->type!=BootObjects::event_type))){
+                ret(BootObjects::invalid,8);return true;
+            }
+            if(apc&&(!a(4)||pending(ctx).full())){ret(a(4)?BootObjects::full:0xc000000du,8);return true;}
             const uint32_t iosb=a(4),n=a(6),off=a(7);
             if(iosb)x86_guest_span(base_,iosb,8);
             uint64_t offset=0;if(off)std::memcpy(&offset,x86_guest_span(base_,off,8),8);
             uint32_t done=0;auto* buffer=n?x86_guest_span(base_,a(5),n):nullptr;
             const auto status=ord==236?files_.write_file(a(0),buffer,n,off!=0,offset,done):files_.read(a(0),buffer,n,off!=0,offset,done);
             if(iosb){write(iosb,status);write(iosb+4,done);}
+            write(f->body+4,1);
+            if(ev)write(ev->body+4,1);
+            if(apc&&!status){
+                pending(ctx).queue(apc,context,iosb);
+                std::fprintf(log_,"[build=B30] io_apc_queued bytes=%u routine=%08x context=%08x owner=%08x\n",done,apc,context,ctx.fs_base);
+            }
             std::fprintf(log_,"[bound=unknown] file_%s bytes=%u done=%u status=%08x\n",ord==236?"write":"read",n,done,status);std::fflush(log_);
             ret(status,8);return true;
+        }
+        if(ord==200&&a(5)==0x90020u&&files_.format_handle(a(0))&&!a(1)&&!a(2)){
+            const auto st=files_.flush(a(0));
+            if(a(4)){write(a(4),st);write(a(4)+4,0);}
+            ret(st,10);return true;
         }
         if(ord==196){
             // Synchronous device controls only; unsupported controls are
@@ -524,6 +690,19 @@ public:
             const auto va=a(0),off=physical_offset(va);if(!pages().span(va,1))return false;
             ret(off==0xffffffffu?va:off,1);return true;
         }
+        if(ord==181){
+            const auto dst=a(0);
+            if(read(dst)!=36){ret(0xc000000du,1);return true;}
+            uint32_t reserved=0,committed=0;
+            for(const auto& r:reservations_){
+                reserved+=r.size;
+                committed+=uint32_t(std::count(r.committed.begin(),r.committed.end(),uint8_t(1)));
+            }
+            const uint32_t total=physical_size/4096,used=committed+physical_used_/4096;
+            const uint32_t stats[]={36,total,total-std::min(total,used),committed*4096,reserved,0,0,0,0};
+            std::memcpy(x86_guest_span(base_,dst,sizeof stats),stats,sizeof stats);
+            ret(0,1);return true;
+        }
         if(ord==180){
             const auto va=a(0),off=physical_offset(va);uint32_t size=0;
             for(auto& r:contiguous_)if(r.size&&r.offset==off){size=r.size;break;}
@@ -565,21 +744,7 @@ public:
         }
         if(ord==301){
             const uint32_t status=a(0);
-            uint32_t dos=0;
-            switch(status){
-                case 0:break;case 0x103:dos=997;break;case 0x102:dos=1460;break;
-                case 0xc000000f:case 0xc0000034:dos=2;break;
-                case 0xc000003a:dos=3;break;
-                case 0xc0000022:case 0xc0000121:case 0xc00000ba:dos=5;break;
-                case 0xc0000008:dos=6;break;case 0xc0000017:dos=8;break;
-                case 0x80000006:dos=18;break;case 0xc0000011:dos=38;break;
-                case 0xc00000bb:dos=50;break;case 0xc000000d:dos=87;break;
-                case 0xc0000002:dos=120;break;case 0xc0000023:dos=122;break;
-                case 0xc0000033:dos=123;break;case 0xc0000035:dos=183;break;
-                case 0xc0000103:dos=267;break;case 0xc000007f:dos=112;break;
-                case 0xc000009d:dos=1167;break;
-                default:dos=(status&0xc0000000u)?317:0;break;
-            }
+            const auto dos=dos_error(status);
             std::fprintf(log_,"[bound=unknown] ntstatus=%08x dos_error=%u\n",status,dos);std::fflush(log_);
             ret(dos,1);return true;
         }
@@ -705,7 +870,9 @@ public:
             // requires the separate lifecycle service, which is not ported yet.
             ret(0,2);return true;
         }
-        if(ord==187){if(files_.close(a(0))){ret(0,1);return true;}auto* w=lookup(a(0));if(w)w->handle_open=false;ret(w?0:0xc0000008u,1);return true;}
+        if(ord==187){const auto h=a(0);auto* r=objects_.find(h);
+            if(files_.close(h)||(r&&r->type==BootObjects::event_type)){objects_.close(h);ret(0,1);return true;}
+            auto* w=lookup(h);if(w){w->handle_open=false;objects_.close(h);}ret(w?0:0xc0000008u,1);return true;}
         if(ord==224){auto* w=lookup(a(0));if(!w){ret(0xc0000008u,2);return true;}const uint32_t prev=w->suspended.load()?1:0;if(a(1))write(a(1),prev);w->suspended.store(false);ret(0,2);return true;}
         if(ord==104){ret(read(ctx.fs_base+0x28),0);return true;}
         if(ord==291){

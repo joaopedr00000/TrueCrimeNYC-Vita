@@ -116,6 +116,9 @@ public:
         const char name[]="\\Device\\CdRom0\\default.xbe";
         uint16_t len=sizeof(name)-1,cap=sizeof(name);
         std::memcpy(kd+0x140,&len,2);std::memcpy(kd+0x142,&cap,2);wr(0x144,0x80000148u);std::memcpy(kd+0x148,name,sizeof(name));
+        // IdexChannelObject.DeviceQueue is empty: reads complete inline.
+        // A queued completion APC is not a pending IRP on this device list.
+        wr(0x828,0x80000828u);wr(0x82c,0x80000828u);
         // Validate and count the original imports. Do NOT bind all unknown
         // ordinals as functions: data imports require separate kernel data.
         bool end=false;
@@ -132,8 +135,13 @@ public:
                 case 164:value=0x80000120u;break;case 89:value=0x80000124u;break;
                 case 157:value=0x80000128u;break;case 40:value=0x8000012cu;break;case 326:value=0x80000140u;break;
                 // Unsupported data exports, especially keys, stay unbound.
-                case 156:case 41:case 42:case 356:case 323:case 325:case 353:case 354:case 355:
-                case 16:case 71:case 259:case 357:case 22:case 30:case 31:case 64:case 70:case 240:case 249:
+                case 156:value=0x80000380u;break;
+                case 16:value=0x80000400u;break;
+                case 71:value=0x80000420u;break;
+                case 259:value=0x80000440u;break;
+                case 357:value=0x80000800u;break;
+                case 41:case 42:case 356:case 323:case 325:case 353:case 354:case 355:
+                case 22:case 30:case 31:case 64:case 70:case 240:case 249:
                 case 88:case 120:case 154:case 321:break;
                 default:value=0xfe000000u+ord*4;break;
             }

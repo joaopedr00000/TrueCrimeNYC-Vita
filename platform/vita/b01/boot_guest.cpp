@@ -4,6 +4,7 @@
 #include "boot_threads.h"
 #include "boot_graphics.h"
 #include "boot_status.h"
+#include "boot_present.h"
 #include "cpu/x86_ops.h"
 #include <algorithm>
 #include <cstdio>
@@ -11,11 +12,19 @@
 #include <new>
 #ifdef __vita__
 #include <psp2/io/stat.h>
+extern "C" int sceAppMgrGrowMemory(SceSize,int);
+static bool enabled(const char* path){
+    SceIoStat stat{};
+    return sceIoGetstat(path,&stat)>=0;
+}
 #include <psp2/display.h>
 #include <psp2/kernel/sysmem.h>
 #endif
 namespace {
 FILE* out=stderr;
+tcnyc::vita::BootDevice gpu;
+tcnyc::vita::BootPad pad;
+tcnyc::vita::BootPresenter presenter;
 tcnyc::vita::BootThreads* threads=nullptr;
 tcnyc::vita::BootImage* active_image=nullptr;
 struct Stop {int status;};
@@ -43,22 +52,32 @@ uint8_t* x86_guest_span(uint8_t* base,uint32_t addr,size_t bytes) {
     }
     tcnyc_guest_fault(addr,bytes);
 }
+namespace {void vertical_blank(X86Context&,uint8_t*,bool);}
 void x86_kernel(X86Context& ctx,uint8_t* base,uint32_t ordinal){
     uint32_t ret=0;
     auto* t=reinterpret_cast<vita_guest::PageTable*>(base);
     if(auto* p=t->span(ctx.esp,4))std::memcpy(&ret,p,4);
-    if(ordinal==301){std::fprintf(out,"[build=B25] dispatch ordinal=301 guest=%08x\n",ret);std::fflush(out);}
+    if(ordinal==301){std::fprintf(out,"[build=B30] dispatch ordinal=301 guest=%08x\n",ret);std::fflush(out);}
     if(active_image&&(ordinal==327||ordinal==328)){
         uint32_t header=0;std::memcpy(&header,x86_guest_span(base,ctx.esp+4,4),4);
         ctx.eax=active_image->section_change(header,ordinal==327,out);ctx.esp+=8;return;
     }
+    if(ordinal==99)vertical_blank(ctx,base,false);
     if(threads && threads->dispatch(ctx,ordinal))return;
     stop("kernel_export_unimplemented",ret,ordinal);
 }
 void x86_icall(X86Context& ctx,uint8_t* base,uint32_t target){
     ctx.last_icall=target;
     if(target>=0xfe000000u&&target<0xfe000000u+1600u){x86_kernel(ctx,base,(target-0xfe000000u)/4);return;}
-    for(const auto* m=X86FuncMappings;m->host;++m)if(m->guest==target){m->host(ctx,base);return;}
+    // Generated mappings are sorted by guest VA and end with a sentinel.
+    static const auto* end=[](){
+        const auto* p=X86FuncMappings;
+        while(p->host)++p;
+        return p;
+    }();
+    const auto* m=std::lower_bound(X86FuncMappings,end,target,
+        [](const auto& entry,uint32_t va){return entry.guest<va;});
+    if(m!=end&&m->guest==target){m->host(ctx,base);return;}
     stop("unimplemented_indirect_call",target,ctx.esp);
 }
 void x86_resume(X86Context&,uint8_t*,const X86Resume& r){stop("resume_not_ported",r.target,r.esp);}
@@ -67,27 +86,157 @@ void x86_resume(X86Context&,uint8_t*,const X86Resume& r){stop("resume_not_ported
 }
 void x86_priv(X86Context&,uint32_t va,const char*){stop("privileged_op_not_ported",va,0);}
 uint32_t x86_trace(X86Context&,uint32_t va,uint32_t ret){stop("trace_not_ported",va,ret);}
-uint64_t x86_rdtsc(){stop("guest_clock_not_ported",0,0);}
-void x86_cpuid(X86Context& ctx){stop("cpuid_not_ported",ctx.eax,0);}
-// The local NTSC recompiler defines these weak guest functions. Trace the
-// high-level boundary before invoking its original implementation; do not
-// fabricate D3D success or skip state construction. Later native draw hooks
-// can replace the audited ABI independently.
+uint64_t x86_rdtsc() {
+    using namespace std::chrono;
+    static const auto start = steady_clock::now();
+    auto ns = duration_cast<nanoseconds>(steady_clock::now() - start).count();
+    uint64_t sec = uint64_t(ns) / 1000000000ull, rem = uint64_t(ns) % 1000000000ull;
+    return sec * 733333333ull + rem * 733333333ull / 1000000000ull;
+}
+
+void x86_cpuid(X86Context& ctx) {
+    switch (ctx.eax) {
+        case 0:
+            ctx.eax = 2;
+            ctx.ebx = 0x756E6547;  // GenuineIntel
+            ctx.edx = 0x49656E69;
+            ctx.ecx = 0x6C65746E;
+            break;
+        case 1:
+            ctx.eax = 0x0000068A;  // family 6 model 8, Pentium III Coppermine
+            ctx.ebx = 0;
+            ctx.ecx = 0;
+            ctx.edx = 0x0383F9FF;  // fpu tsc cx8 cmov mmx fxsr sse
+            break;
+        default:
+            ctx.eax = ctx.ebx = ctx.ecx = ctx.edx = 0;
+            break;
+    }
+}
+// Strong overrides for the NTSC XDK entry points generated as weak symbols.
 namespace {
+uint32_t arg(X86Context& ctx,uint8_t* base,unsigned i){return X86_MEM32(ctx.esp+4+4*i);}
+void done(X86Context& ctx,uint32_t value,unsigned args){ctx.eax=value;ctx.esp+=4+4*args;}
 void d3d_checkpoint(const char* name,unsigned& count,X86Context& ctx,uint8_t* base){
     if(++count>4)return;
     auto* table=reinterpret_cast<vita_guest::PageTable*>(base);
     uint32_t caller=0;
     if(auto* p=table->span(ctx.esp,4))std::memcpy(&caller,p,4);
-    std::fprintf(out,"[build=B25] d3d_hook name=%s call=%u caller=%08x mode=original engine_frame=0\n",name,count,caller);
+    std::fprintf(out,"[build=B30] d3d_hook name=%s call=%u caller=%08x mode=original\n",name,count,caller);
     std::fflush(out);
 }
 }
-X86_EXTERN_FUNC(__imp__sub_002BEFB0);
 X86_FUNC(sub_002BEFB0) {
-    static unsigned count=0;
-    d3d_checkpoint("Direct3D_CreateDevice",count,ctx,base);
-    __imp__sub_002BEFB0(ctx,base);
+    if(!gpu.scratch)gpu.scratch=threads->allocate_contiguous(gpu.scratch_bytes);
+    if(!gpu.scratch)stop("push_buffer_allocation",0,gpu.scratch_bytes);
+    done(ctx,gpu.create(base,arg(ctx,base,4),arg(ctx,base,5),out),6);
+}
+namespace {
+void vertical_blank(X86Context& ctx,uint8_t* base,bool wait){
+    using namespace std::chrono;
+    static steady_clock::time_point next{};
+    static uint32_t shown=0;
+    static bool in_callback=false;
+    if(!gpu.width||in_callback)return;
+    if(!wait && steady_clock::now()<next)return;
+    if(wait){
+#ifdef __vita__
+        if(sceDisplayWaitVblankStart()<0)stop("display_wait",gpu.device,0);
+#else
+        std::this_thread::sleep_until(next);
+#endif
+    }
+    next=steady_clock::now()+microseconds(16667);
+    in_callback=true;
+    struct Reset{bool& active;~Reset(){active=false;}} reset{in_callback};
+    const uint32_t count=++X86_MEM32(gpu.device+0x1de8);
+    X86_MEM32(gpu.device+0x1dc0)=1;
+    if(auto cb=X86_MEM32(gpu.device+0x1db8)){
+        constexpr uint32_t info=0x80000b00;
+        X86_MEM32(info)=count;
+        X86_MEM32(info+4)=X86_MEM32(gpu.device+0x2478);
+        X86_MEM32(info+8)=shown!=X86_MEM32(info+4);
+        shown=X86_MEM32(info+4);
+        const auto saved=ctx;
+        X86_PUSH32(info);X86_PUSH32(0);x86_icall(ctx,base,cb);
+        ctx=saved;
+    }
+}
+}
+X86_FUNC(sub_002B8D70) {
+    vertical_blank(ctx,base,true);
+    done(ctx,0,0);
+}
+// BlockOnTime has no outstanding DMA in the synchronous framebuffer path.
+X86_FUNC(sub_002BCE00) {(void)base;done(ctx,0,2);}
+X86_FUNC(sub_002B8E70) {done(ctx,gpu.set_tile(base,arg(ctx,base,0),arg(ctx,base,1)),2);}
+// Segmented counterpart of the stream completion fix in src/game/hooks.cpp.
+// Extend the circular list only at an empty producer/consumer rendezvous.
+X86_EXTERN_FUNC(__imp__sub_0024C020);
+X86_FUNC(sub_0024C020) {
+    static bool extended=false;
+    const uint32_t slot=X86_MEM32(0x4d48a8);
+    if(!extended&&slot&&slot==X86_MEM32(0x4d48a4)&&!X86_MEM32(slot+8)){
+        constexpr uint32_t extra=1024,nodes=0x80010000;
+        const uint32_t next=X86_MEM32(slot);
+        if(next){
+            auto* data=x86_guest_span(base,nodes,12*extra);
+            std::memset(data,0,12*extra);
+            for(unsigned i=0;i<extra;++i)X86_MEM32(nodes+i*12)=i+1==extra?next:nodes+(i+1)*12;
+            X86_MEM32(slot)=nodes;
+            extended=true;
+            std::fprintf(out,"[build=B30] stream_ring extra=%u\n",extra);
+        }
+    }
+    const uint32_t request=arg(ctx,base,0);
+    if(slot&&request&&X86_MEM32(request+0x44)&&X86_MEM32(slot+8))stop("stream_ring_full",slot,request);
+    __imp__sub_0024C020(ctx,base);
+}
+X86_EXTERN_FUNC(sub_00228CD0);
+X86_FUNC(sub_00294AC2) {
+    // The NTSC loader still needs the wave bank allocator when DirectSound
+    // fails. Run its original free-list constructor without creating voices.
+    if(X86_MEM32(ctx.esp)==0x249c61 && !X86_MEM32(0x4d370c)){
+        constexpr uint32_t bytes=3u<<20;
+        const uint32_t pool=threads->allocate_contiguous(bytes+0x24);
+        if(!pool)stop("wave_bank_allocation",0,bytes);
+        X86_MEM32(0x4d3708)=bytes;
+        X86_MEM32(0x4d370c)=(pool+0x23)&0xffffffdcu;
+        const auto saved=ctx;
+        X86_PUSH32(bytes);X86_PUSH32(0);X86_PUSH32(0);
+        sub_00228CD0(ctx,base);
+        ctx=saved;
+    }
+    // DSERR_NODRIVER is handled by the game. No simulated audio device.
+    if(auto dst=arg(ctx,base,1))X86_MEM32(dst)=0;
+    std::fprintf(out,"[build=B30] audio_disabled DirectSoundCreate status=88780078\n");
+    done(ctx,0x88780078,3);
+}
+// Listener updates are issued every frame even after a failed open.
+// Preserve each XDK stdcall ABI and report the same missing device.
+X86_FUNC(sub_00294892) {(void)base;done(ctx,0x88780078,5);} // SetPosition
+X86_FUNC(sub_00294848) {(void)base;done(ctx,0x88780078,8);} // SetOrientation
+X86_FUNC(sub_002948C7) {(void)base;done(ctx,0x88780078,5);} // SetVelocity
+X86_FUNC(sub_002943C6) {(void)base;done(ctx,0x88780078,1);} // CommitDeferredSettings
+X86_FUNC(sub_00292780) {(void)base;done(ctx,0x88780078,1);} // SynchPlayback
+X86_FUNC(sub_002CC943) {pad.init(base);done(ctx,0,2);}
+X86_FUNC(sub_002CD3E2) {done(ctx,pad.open(arg(ctx,base,0),arg(ctx,base,1)),4);}
+X86_FUNC(sub_002CD438) {pad.close(arg(ctx,base,0));done(ctx,0,1);}
+X86_FUNC(sub_002CD61C) {done(ctx,pad.poll(base,arg(ctx,base,0),arg(ctx,base,1)),2);}
+X86_FUNC(sub_002CD68F) {
+    // No rumble motor. Complete the feedback request with ERROR_NOT_SUPPORTED.
+    const uint32_t status=pad.valid(arg(ctx,base,0))?50:6;
+    if(auto dst=arg(ctx,base,1))X86_MEM32(dst)=status;
+    done(ctx,status,2);
+}
+X86_EXTERN_FUNC(__imp__sub_00241020);
+X86_FUNC(sub_00241020) {
+    const auto caller=X86_MEM32(ctx.esp);
+    if(caller==0xa9a58||caller==0xa9a66||caller==0xa9a74||caller==0xa9a80){
+        std::fprintf(out,"[build=B30] startup_movie_skipped caller=%08x\n",caller);
+        done(ctx,0,0);return; // cdecl, caller pops the three arguments
+    }
+    __imp__sub_00241020(ctx,base);
 }
 
 X86_EXTERN_FUNC(__imp__sub_002BD740);
@@ -132,27 +281,85 @@ X86_FUNC(sub_002BBC40) {
     __imp__sub_002BBC40(ctx,base);
 }
 
-X86_EXTERN_FUNC(__imp__sub_002BECC0);
+namespace {
+uint32_t frame_bytes=0;
+bool flush_commands(uint8_t* base){
+    const uint32_t push=X86_MEM32(gpu.device);
+    auto& pages=*reinterpret_cast<vita_guest::PageTable*>(base);
+    const auto used=push-gpu.scratch;
+    if(used>gpu.scratch_bytes||used%4)stop("invalid_push_span",push,used);
+    auto* words=reinterpret_cast<const uint32_t*>(x86_guest_span(base,gpu.scratch,gpu.scratch_bytes));
+    const auto back=X86_MEM32(gpu.color[1]+4);
+    bool decoded=presenter.decode(pages,gpu.width,gpu.height,back,words,used/4,frame_bytes==0);
+    frame_bytes+=used;
+    X86_MEM32(gpu.device)=gpu.scratch;
+    return decoded;
+}
+}
+// D3D_MakeRequestedSpace (LTCG, EAX and one stack argument). The Xbox
+// DMA consumer has no host counterpart. Consume a batch before reusing it.
+X86_FUNC(sub_002BCFB0) {
+    if(ctx.eax>gpu.scratch_bytes-4096)stop("oversize_push",gpu.scratch,ctx.eax);
+    if(!flush_commands(base))stop("incomplete_batch",gpu.scratch,frame_bytes);
+    done(ctx,gpu.scratch,1);
+}
 X86_FUNC(sub_002BECC0) {
-    static unsigned count=0;
-    d3d_checkpoint("D3DDevice_Swap",count,ctx,base);
-    __imp__sub_002BECC0(ctx,base);
+    const auto swap=++X86_MEM32(gpu.device+0x2478);
+
+    const bool decoded=flush_commands(base);
+    const auto used=frame_bytes;frame_bytes=0;
+#ifdef __vita__
+    if(decoded&&!presenter.present())stop("scanout_failed",gpu.color[1],swap);
+#else
+    if(auto* name=std::getenv("TCNYC_FRAME")){
+        if(swap==30||swap==120||swap==250||swap==400||swap==600||swap==800||swap==1050||swap==1200||swap==1500||swap==1800){
+            if(auto* fp=std::fopen((std::string(name)+std::to_string(swap)+".ppm").c_str(),"wb")){
+                std::fprintf(fp,"P6\n%u %u\n255\n",gpu.width,gpu.height);
+                for(auto v:presenter.pixels()){
+                    std::fputc((v>>16)&255,fp);std::fputc((v>>8)&255,fp);std::fputc(v&255,fp);
+                }
+                std::fclose(fp);
+            }
+        }
+    }
+#endif
+    if(swap<5||swap%60==0||!decoded){
+        std::fprintf(out,"[build=B30] engine_swap=%u bytes=%u decoded=%u ui_quads=%u textured=%u skipped=%u triangles=%u\n",
+            swap,used,unsigned(decoded),presenter.quads,presenter.textured,presenter.skipped,presenter.triangles());
+        std::fflush(out);
+    }
+    for(auto off:{4,8}){
+        uint32_t prev=0;
+        for(auto va:gpu.color)if(va)std::swap(prev,X86_MEM32(va+off));
+        X86_MEM32(gpu.color[0]+off)=prev;
+    }
+    X86_MEM32(gpu.device)=gpu.scratch;
+    vertical_blank(ctx,base,true);
+    threads->run_apcs(ctx);
+    done(ctx,swap,1);
 }
 int main(int argc,char** argv){
 #ifdef __vita__
     (void)argc; (void)argv;
     sceIoMkdir("ux0:data/TrueCrimeNYC",0777);
-    out=std::fopen("ux0:data/TrueCrimeNYC/boot-b25.log","w");
+    out=std::fopen("ux0:data/TrueCrimeNYC/boot-b30.log","w");
     if(!out)return 1;
     const char* path="ux0:data/TrueCrimeNYC/default.xbe";
 #else
     if(argc!=2){std::fprintf(stderr,"usage: boot_guest /path/to/default.xbe\n");return 1;}
     const char* path=argv[1];
 #endif
-    std::fprintf(out,"[build=B25] native_entry revision=b25-pmc-checkpoint-v1\n");
+    std::fprintf(out,"[build=B30] native_entry revision=b30-scene-v1\n");
     std::fflush(out);
     int status=1;
 #ifdef __vita__
+    if(enabled("ux0:data/TrueCrimeNYC/dmr.enable")){
+        const int rc=sceAppMgrGrowMemory(125u<<20,0);
+        std::fprintf(out,"[build=B30] optional_dmr rc=%08x\n",unsigned(rc));
+    }
+    SceKernelFreeMemorySizeInfo info{};info.size=sizeof info;
+    if(sceKernelGetFreeMemorySize(&info)>=0)
+        std::fprintf(out,"[build=B30] free_user=%d free_cdram=%d\n",info.size_user,info.size_cdram);
     tcnyc::vita::probe_gxm(out);
     tcnyc::vita::BootStatus status_screen;
     status_screen.show(out,"Bootstrap diagnostic",0,false);
@@ -169,18 +376,20 @@ int main(int argc,char** argv){
             std::fflush(out);
             image.table().pbus_enabled=true;
             X86Context ctx{};auto* base=image.base();ctx.esp=image.stack_top;
-            tcnyc::vita::BootThreads runtime;runtime.set_game_path(path);threads=&runtime;active_image=&image;
+            auto runtime_ptr=std::make_unique<tcnyc::vita::BootThreads>();
+            auto& runtime=*runtime_ptr;
+            runtime.set_game_path(path);threads=&runtime;active_image=&image;
             if(!runtime.init(base,out,ctx,image.stack_top,image.stack_top-0xd0001000u))throw Stop{2};
             bool abort=false;
             try{X86_PUSH32(0);x86_icall(ctx,base,image.entry);}
             catch(const tcnyc::vita::ThreadExit& e){std::fprintf(out,"[bound=unknown] initial_thread_exit status=%08x\n",e.status);}
             catch(...){abort=true;}
             status=runtime.finish(abort)?2:(abort?2:3);threads=nullptr;active_image=nullptr;
-            std::fprintf(out,"[build=B25] pbus_shadow accesses=%u command_status=%08x engine_frame=0\n",image.table().pbus_accesses,image.table().pbus_command_status);
-            std::fprintf(out,"[build=B25] interrupt_mask_shadow crtc_accesses=%u crtc=%08x timer_accesses=%u timer=%08x irq_delivery=0\n",image.table().crtc_accesses,image.table().crtc_interrupt_enable,image.table().timer_accesses,image.table().timer_interrupt_enable);
-            std::fprintf(out,"[build=B25] pci_identity_accesses=%u pci_config_accesses=%u\n",image.table().identity_accesses,image.table().pci_config_accesses);
-            std::fprintf(out,"[build=B25] pmc_accesses=%u enable=%08x irq_mask=%08x engine_frame=0\n",image.table().pmc_accesses,image.table().pmc_enable,image.table().pmc_intr_en);
-            std::fprintf(out,"[build=B25] pll=%u timer_config=%u pfb=%u\n",image.table().pll_accesses,image.table().timer_config_accesses,image.table().pfb_accesses);
+            std::fprintf(out,"[build=B30] pbus_shadow accesses=%u command_status=%08x\n",image.table().pbus_accesses,image.table().pbus_command_status);
+            std::fprintf(out,"[build=B30] interrupt_mask_shadow crtc_accesses=%u crtc=%08x timer_accesses=%u timer=%08x irq_delivery=0\n",image.table().crtc_accesses,image.table().crtc_interrupt_enable,image.table().timer_accesses,image.table().timer_interrupt_enable);
+            std::fprintf(out,"[build=B30] pci_identity_accesses=%u pci_config_accesses=%u\n",image.table().identity_accesses,image.table().pci_config_accesses);
+            std::fprintf(out,"[build=B30] pmc_accesses=%u enable=%08x irq_mask=%08x\n",image.table().pmc_accesses,image.table().pmc_enable,image.table().pmc_intr_en);
+            std::fprintf(out,"[build=B30] pll=%u timer_config=%u pfb=%u\n",image.table().pll_accesses,image.table().timer_config_accesses,image.table().pfb_accesses);
             std::fprintf(out,"[bound=unknown] phase=bootstrap_end gameplay=not_validated status=%d\n",status);
         }
     }catch(const Stop& e){status=e.status;}

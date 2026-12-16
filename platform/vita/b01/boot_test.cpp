@@ -1,0 +1,63 @@
+// SPDX-License-Identifier: MIT
+// Synthetic test. Requires no guest executable or external data.
+#include "boot_dispatch.h"
+#include "boot_present.h"
+#include "kernel/crypto.h"
+#include <cstdlib>
+#include <cassert>
+#include <cstring>
+using namespace tcnyc::vita;
+
+extern "C" [[noreturn]] void tcnyc_guest_fault(uint32_t,size_t){std::abort();}
+uint8_t* x86_guest_span(uint8_t* base,uint32_t addr,size_t n){
+    auto* p=reinterpret_cast<vita_guest::PageTable*>(base)->span(addr,n);
+    assert(p);return p;
+}
+static uint32_t calls;
+void x86_icall(X86Context& ctx,uint8_t* base,uint32_t fn){
+    assert(fn==0x2000&&X86_MEM32(ctx.esp)==0);
+    assert(X86_MEM32(ctx.esp+4)==calls+1);
+    assert(X86_MEM32(ctx.esp+8)==0x3000);
+    ++calls;ctx.eax=0;
+}
+int main(){
+    std::vector<uint8_t*> pages(vita_guest::PageTable::page_count);
+    vita_guest::PageTable ram{pages.data()};
+    auto* base=reinterpret_cast<uint8_t*>(&ram);
+    alignas(4096) std::array<uint8_t,0x10000> memory{};
+    assert(ram.map(0x80000000,memory.data(),memory.size()));
+    BootObjects objects;
+    uint32_t body=0;
+    assert(objects.add(base,0x4000,BootObjects::file_type)==0x4000);
+    assert(objects.reference(0x4000,BootObjects::thread_type,0,body)==BootObjects::mismatch);
+    assert(objects.reference(0x4000,BootObjects::file_type,0,body)==0);
+    objects.close(0x4000);
+    assert(!objects.find(0x4000)&&objects.find(body,true));
+    assert(objects.add(base,0x4000,BootObjects::file_type)==0x4000);
+    assert(objects.find(0x4000)->body!=body);
+    assert(objects.drop(body)&&!objects.drop(body));
+    X86Context ctx{};ctx.esp=0x8000fff0;ctx.eax=77;
+    BootApcs queue;
+    for(unsigned i=1;i<=64;++i)assert(queue.queue(0x2000,i,0x3000));
+    assert(queue.full()&&!queue.queue(1,2,3));
+    assert(queue.drain(ctx,base)==64&&calls==64&&ctx.eax==77&&ctx.esp==0x8000fff0);
+    assert(!queue.drain(ctx,base));
+    BootTexture tex;
+    memory[1]=0xf8;
+    assert(tex.bind(ram,0,0x02210c29,0,0)&&tex.sample(0,0)==0xffff0000);
+    assert(!tex.bind(ram,0x10000,0x02210c29,0,0));
+    assert(BootPresenter::abgr(0x80112233)==0xff332211);
+    BootPresenter renderer;
+    const uint32_t p[]={0x417fc,8,0x4194c,0xff123456,
+        0x101518,0,0,0,0,0x101518,0,0x40000000,0,0,
+        0x101518,0x40000000,0x40000000,0,0,0x101518,0x40000000,0,0,0};
+    assert(!renderer.decode(ram,2,2,0,p,1));
+    assert(renderer.decode(ram,2,2,0,p,14));
+    assert(renderer.decode(ram,2,2,0,p+14,10,false));
+    assert(renderer.quads==1&&renderer.pixels()[3]==0xff123456);
+    uint8_t sha[116]{},digest[20]{};
+    crypto::ShaInit(sha);crypto::ShaUpdate(sha,reinterpret_cast<const uint8_t*>("abc"),3);
+    crypto::ShaFinal(sha,digest);
+    assert(digest[0]==0xa9&&digest[19]==0x9d);
+    std::puts("B30 object lifetime, APC queue, texture, split batch and SHA tests passed");
+}

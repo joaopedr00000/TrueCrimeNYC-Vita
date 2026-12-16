@@ -1,3 +1,5 @@
+See [B30 build, test results and remaining limitations](B30.md) for the current Vita port. The following notes describe the original probe.
+
 # True Crime NYC — Vita B01 (experimental)
  
 Target: native ARMv7, 30 FPS with occasional 25 FPS tolerated, full original campaign and map as long-term goals. No release or game assets in this branch.

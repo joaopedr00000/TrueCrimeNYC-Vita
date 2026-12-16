@@ -1,0 +1,248 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+#include "boot_device.h"
+#include "boot_scene.h"
+#include <cmath>
+#include <vector>
+#ifdef TCNYC_USE_VITAGL
+#include <vitaGL.h>
+#include <psp2/io/stat.h>
+#endif
+
+namespace tcnyc::vita {
+// The title emits NV097 immediate quads directly, bypassing DrawVerticesUP.
+// This path only interprets the linear front end UI, without emulating the
+// offscreen effects, vertex programs, or the indexed 3D scene.
+struct BootTexture {
+    const uint8_t* src=nullptr;
+    uint32_t fmt=0,w=0,h=0,pitch=0;
+    bool blocks=false;
+
+    bool bind(vita_guest::PageTable& pages,uint32_t offset,uint32_t format,uint32_t size,uint32_t stride){
+        src=nullptr;
+        fmt=(format>>8)&255;
+        blocks=fmt==12||fmt==14||fmt==15;
+        if(blocks){
+            w=1u<<((format>>20)&15);h=1u<<((format>>24)&15);
+            pitch=((w+3)/4)*(fmt==12?8:16);
+        }else{
+            if(fmt!=0x1d&&fmt!=0x12&&fmt!=0x1e&&fmt!=0x1f)return false;
+            w=size>>16;h=size&65535;pitch=stride>>16;
+            if(pitch<w*(fmt==0x1d?2u:fmt==0x1f?1u:4u))return false;
+        }
+        if(!w||!h||w>2048||h>2048||pitch>8192||offset>=192u<<20)return false;
+        src=pages.span(0x80000000u+offset,pitch*(blocks?(h+3)/4:h));
+        return src!=nullptr;
+    }
+    static uint32_t rgb565(uint32_t c){
+        return 0xff000000u|(((c>>11)*255/31)<<16)|((((c>>5)&63)*255/63)<<8)|((c&31)*255/31);
+    }
+    static uint32_t mix(uint32_t a,uint32_t b,unsigned weight,unsigned scale){
+        uint32_t c=0;
+        for(unsigned shift=0;shift<24;shift+=8)
+            c|=((((a>>shift)&255)*weight+((b>>shift)&255)*(scale-weight))/scale)<<shift;
+        return c;
+    }
+    // Little-endian BC1/2/3. The two alpha endpoints in BC3 choose
+    // either an eight-entry interpolated ramp or a six-entry ramp plus 0/255.
+    static uint32_t block(const uint8_t* p,uint32_t fmt,unsigned i){
+        auto* colors=p+(fmt==12?0:8);
+        uint16_t a,b;std::memcpy(&a,colors,2);std::memcpy(&b,colors+2,2);
+        uint32_t c0=rgb565(a),c1=rgb565(b),alpha=255;
+        unsigned k=(colors[4+i/4]>>((i%4)*2))&3;
+        if(fmt==12&&a<=b&&k==3)return 0;
+        uint32_t col=k==0?c0:k==1?c1:fmt==12&&a<=b?mix(c0,c1,1,2):mix(c0,c1,4-k,3);
+        if(fmt==14)alpha=((p[i/2]>>((i%2)*4))&15)*17;
+        if(fmt==15){
+            uint64_t bits=0;std::memcpy(&bits,p,8);
+            const unsigned j=(bits>>(16+i*3))&7;
+            const unsigned n=p[0]>p[1]?7:5;
+            alpha=j<2?p[j]:j>n?(j==7?255:0):((n+1-j)*p[0]+(j-1)*p[1])/n;
+        }
+        return (col&0xffffffu)|(alpha<<24);
+    }
+    uint32_t sample(float u,float v)const{
+        if(blocks){u*=w;v*=h;}
+        const unsigned x=unsigned(std::clamp(u,0.f,float(w-1))),y=unsigned(std::clamp(v,0.f,float(h-1)));
+        if(blocks)return block(src+(y/4)*pitch+(x/4)*(fmt==12?8:16),fmt,4*(y&3)+(x&3));
+        auto* row=src+y*pitch;
+        if(fmt==0x1f)return 0xffffffu|(uint32_t(row[x])<<24);
+        if(fmt==0x1d){
+            uint16_t c;std::memcpy(&c,row+2*x,2);
+            return ((uint32_t(c&0xf000)<<12)|((c&0xf00)<<8)|((c&0xf0)<<4)|(c&15))*17u;
+        }
+        uint32_t value;std::memcpy(&value,row+4*x,4);
+        return fmt==0x1e?value|0xff000000u:value;
+    }
+};
+
+class BootPresenter {
+    BootScene scene_;
+    bool pending_=false;
+    void resolve(){
+        if(pending_&&scene_.triangles)scene_.resolve(pixels_.data(),width_,height_);
+        pending_=false;
+    }
+    struct Vertex{float x,y,u,v;};
+    std::array<Vertex,4> verts_{};
+    uint32_t width_=0,height_=0;
+    uint32_t color_=0xffffffff,offset_=0,format_=0,stride_=0,size_=0;
+    uint32_t primitive_=0,target_=0,back_=0,vertices_=0;
+    bool enabled_=false,texcoord_=false;
+    float u_=0,v_=0;
+    std::vector<uint32_t> pixels_;
+    static float real(uint32_t n){float v;std::memcpy(&v,&n,4);return v;}
+    static uint32_t modulate(uint32_t sample,uint32_t color){
+        if(color==0x80808080)return sample;
+        uint32_t out=0;
+        for(unsigned s=0;s<=24;s+=8)
+            out|=std::min(255u,(((sample>>s)&255)*((color>>s)&255))>>7)<<s;
+        return out;
+    }
+    void quad(vita_guest::PageTable& pages){
+        if(target_!=back_)return;
+        const auto &a=verts_[0],&b=verts_[1],&c=verts_[2],&d=verts_[3];
+        for(auto v:verts_)for(float f:{v.x,v.y,v.u,v.v})
+            if(!std::isfinite(f)||std::abs(f)>16384){++skipped;return;}
+        if(a.x!=b.x||c.x!=d.x||a.y!=d.y||b.y!=c.y){++skipped;return;}
+        const int x0=std::max(0,int(std::round(std::min(a.x,c.x))));
+        const int y0=std::max(0,int(std::round(std::min(a.y,c.y))));
+        const int x1=std::min(int(width_),int(std::round(std::max(a.x,c.x))));
+        const int y1=std::min(int(height_),int(std::round(std::max(a.y,c.y))));
+        if(x0>=x1||y0>=y1)return;
+        BootTexture texture;
+        if(enabled_&&texcoord_&&!texture.bind(pages,offset_,format_,size_,stride_)){++skipped;return;}
+        resolve();
+        ++quads;
+        if(texture.src)++textured;
+        const float du=(c.u-a.u)/(c.x-a.x),dv=(c.v-a.v)/(c.y-a.y);
+        for(int y=y0;y<y1;++y){
+            auto* row=pixels_.data()+y*width_;
+            if(!texture.src&&(color_>>24)==255){std::fill(row+x0,row+x1,color_);continue;}
+            float v=a.v+(y-a.y)*dv;
+            float u=a.u+(x0-a.x)*du;
+            for(int x=x0;x<x1;++x,u+=du){
+                uint32_t src=texture.src?modulate(texture.sample(u,v),color_):color_;
+                auto alpha=src>>24;
+                if(alpha)row[x]=alpha==255?src:0xff000000u|BootTexture::mix(src,row[x],alpha,255);
+            }
+        }
+    }
+    void method(vita_guest::PageTable& pages,uint32_t m,uint32_t val){
+        switch(m){
+        case 0x1720:case 0x1760:case 0x1ea4:scene_.state(m,val);break;
+        case 0x1810:
+            if(target_==back_&&primitive_==6&&enabled_){
+                BootTexture tex;
+                if(tex.bind(pages,offset_,format_,size_,stride_)&&tex.blocks){
+                    scene_.arrays(pages,val,tex);pending_=true;
+                }
+            }
+            break;
+        case 0x210:target_=val;break;
+        case 0x1b00:offset_=val;break;
+        case 0x1b04:format_=val;break;
+        case 0x1b0c:enabled_=(val&0x40000000u)!=0;break;
+        case 0x1b10:stride_=val;break;
+        case 0x1b1c:size_=val;break;
+        case 0x17fc:scene_.reset_strip();primitive_=val;vertices_=0;texcoord_=false;break;
+        case 0x194c:color_=val;break;
+        case 0x18c8:u_=real(val);texcoord_=true;break;
+        case 0x18cc:v_=real(val);break;
+        case 0x1518:verts_[vertices_].x=real(val);break;
+        case 0x151c:verts_[vertices_].y=real(val);break;
+        case 0x1524:
+            if(primitive_==8){
+                auto& v=verts_[vertices_];v.u=u_;v.v=v_;
+                if(++vertices_==4){quad(pages);vertices_=0;}
+            }
+            break;
+        }
+    }
+#ifdef __vita__
+    uint32_t* scanout_[2]={};
+    unsigned next_=0;
+#ifdef TCNYC_USE_VITAGL
+    bool checked_=false;
+    GLuint texture_=0;
+    std::vector<uint32_t> upload_;
+    bool present_gl(){
+        if(!checked_){
+            checked_=true;SceIoStat stat{};
+            if(sceIoGetstat("ur0:data/libshacccg.suprx",&stat)<0&&
+               sceIoGetstat("ur0:data/external/libshacccg.suprx",&stat)<0)return false;
+            vglInit(1<<20);
+            glGenTextures(1,&texture_);
+            glBindTexture(GL_TEXTURE_2D,texture_);
+            glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+            glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,width_,height_,0,GL_RGBA,GL_UNSIGNED_BYTE,nullptr);
+            glMatrixMode(GL_PROJECTION);glLoadIdentity();glOrtho(0,960,544,0,-1,1);
+            glMatrixMode(GL_MODELVIEW);glLoadIdentity();glEnable(GL_TEXTURE_2D);
+            upload_.resize(pixels_.size());
+        }
+        if(!texture_)return false;
+        for(size_t i=0;i<pixels_.size();++i)upload_[i]=abgr(pixels_[i]);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glBindTexture(GL_TEXTURE_2D,texture_);
+        glTexSubImage2D(GL_TEXTURE_2D,0,0,0,width_,height_,GL_RGBA,GL_UNSIGNED_BYTE,upload_.data());
+        glBegin(GL_QUADS);
+        glTexCoord2i(0,0);glVertex3f(117,0,0);
+        glTexCoord2i(1,0);glVertex3f(843,0,0);
+        glTexCoord2i(1,1);glVertex3f(843,544,0);
+        glTexCoord2i(0,1);glVertex3f(117,544,0);
+        glEnd();vglSwapBuffers(GL_FALSE);return true;
+    }
+#endif
+#endif
+public:
+    uint32_t quads=0,textured=0,skipped=0;
+    static uint32_t abgr(uint32_t c){return 0xff000000u|((c&255)<<16)|(c&0xff00)|((c>>16)&255);}
+    unsigned triangles()const{return scene_.triangles;}
+    const auto& pixels(){resolve();return pixels_;}
+    bool decode(vita_guest::PageTable& pages,uint32_t width,uint32_t height,uint32_t back,
+                const uint32_t* words,size_t count,bool begin=true){
+        if(!width||!height||width>960||height>544||!words)return false;
+        if(begin){
+            scene_.begin();pending_=false;
+            width_=width;height_=height;target_=back_=back;
+            quads=textured=skipped=vertices_=primitive_=0;
+            pixels_.assign(width*height,0xff000000);
+        }else if(width_!=width||height_!=height)return false;
+        for(size_t i=0;i<count;){
+            const uint32_t header=words[i++],n=(header>>18)&2047;
+            if(n>count-i)return false;
+            if((header&0x1fff)==0xb80){scene_.constants(words+i,n);i+=n;continue;}
+            const uint32_t step=(header&0x40000000u)?0:4;
+            for(uint32_t j=0;j<n;++j)method(pages,(header&0x1fff)+step*j,words[i++]);
+        }
+        return true;
+    }
+#ifdef __vita__
+    bool present(){
+        resolve();
+#ifdef TCNYC_USE_VITAGL
+        if(present_gl())return true;
+#endif
+        auto*& dst=scanout_[next_];
+        if(!dst){
+            auto uid=sceKernelAllocMemBlock("tcnyc_fb",SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,2<<20,nullptr);
+            if(uid<0)return false;
+            void* ptr=nullptr;
+            if(sceKernelGetMemBlockBase(uid,&ptr)<0||!ptr){sceKernelFreeMemBlock(uid);return false;}
+            dst=static_cast<uint32_t*>(ptr);std::fill_n(dst,960*544,0xff000000u);
+        }
+        const unsigned width=std::min(960u,width_*544/height_);
+        for(unsigned y=0;y<544;++y){
+            auto* row=pixels_.data()+(y*height_/544)*width_;
+            auto* out=dst+y*960+(960-width)/2;
+            for(unsigned x=0;x<width;++x)out[x]=abgr(row[x*width_/width]);
+        }
+        SceDisplayFrameBuf fb{};fb.size=sizeof(fb);fb.base=dst;fb.pitch=960;
+        fb.pixelformat=SCE_DISPLAY_PIXELFORMAT_A8B8G8R8;fb.width=960;fb.height=544;
+        next_^=1;
+        return sceDisplaySetFrameBuf(&fb,SCE_DISPLAY_SETBUF_NEXTFRAME)>=0;
+    }
+#endif
+};
+} // namespace tcnyc::vita

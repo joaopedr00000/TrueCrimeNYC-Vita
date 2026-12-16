@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 #include <array>
+#include <algorithm>
+#include <vector>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -17,7 +19,7 @@
 #endif
 namespace tcnyc::vita {
 class BootFiles {
-    struct File {FILE* fp=nullptr;std::string path;uint64_t size=0,pos=0;bool used=false,dir=false,writable=false,readable=false,append_only=false,partition=false,raw_cache=false;};
+    struct File {std::vector<std::string> entries;bool listed=false;FILE* fp=nullptr;std::string path;uint64_t size=0,pos=0;bool format_handle=false,used=false,dir=false,writable=false,readable=false,append_only=false,partition=false,raw_cache=false;};
     std::array<File,64> files_{};
     std::string root_;
     struct Link {std::string name,target;};
@@ -65,23 +67,62 @@ class BootFiles {
 #endif
         return stat_path(path,size,dir)&&dir;
     }
-    static std::string match(const std::string& parent,const std::string& name){
+    static bool list(const std::string& parent,std::vector<std::string>& names){
+        names.clear();
+        auto add=[&](const char* name){
+            if(std::strcmp(name,".")&&std::strcmp(name,".."))names.emplace_back(name);
+        };
+#ifdef __vita__
+        SceUID fd=sceIoDopen(parent.c_str());if(fd<0)return false;
+        SceIoDirent ent{};int rc=0;
+        while((rc=sceIoDread(fd,&ent))>0){add(ent.d_name);ent={};}
+        sceIoDclose(fd);
+        if(rc<0)return false;
+#else
+        DIR* fd=opendir(parent.c_str());if(!fd)return false;
+        errno=0;
+        while(auto* e=readdir(fd))add(e->d_name);
+        const int rc=errno;closedir(fd);
+        if(rc)return false;
+#endif
+        return true;
+    }
+    // Keep one immutable disc directory indexed. Missing optional files and
+    // case mismatches otherwise repeatedly scan thousands of sound entries.
+    std::string indexed_;
+    std::vector<std::string> names_;
+    std::string match(const std::string& parent,const std::string& name,bool disc){
         uint64_t size=0;bool dir=false;
         const auto exact=parent+"/"+name;if(stat_path(exact,size,dir))return exact;
-        const auto wanted=upper(name);std::string found;
-#ifdef __vita__
-        SceUID fd=sceIoDopen(parent.c_str());if(fd<0)return {};
-        SceIoDirent ent{};while(sceIoDread(fd,&ent)>0){if(upper(ent.d_name)==wanted){found=parent+"/"+ent.d_name;break;}ent={};}
-        sceIoDclose(fd);
-#else
-        DIR* fd=opendir(parent.c_str());if(!fd)return {};
-        while(auto* e=readdir(fd)){if(upper(e->d_name)==wanted){found=parent+"/"+e->d_name;break;}}
-        closedir(fd);
-#endif
-        return !found.empty()&&stat_path(found,size,dir)?found:std::string{};
+        const auto wanted=upper(name);
+        std::vector<std::string> local;
+        auto& names=disc?names_:local;
+        if(!disc||parent!=indexed_){
+            if(disc)indexed_.clear();
+            if(!list(parent,names))return {};
+            if(disc)indexed_=parent;
+        }
+        for(const auto& n:names)if(upper(n)==wanted){
+            const auto path=parent+"/"+n;
+            if(stat_path(path,size,dir))return path;
+        }
+        return {};
+    }
+    static bool matches(const std::string& mask,const std::string& name){
+        size_t i=0,j=0,last=std::string::npos,retry=0;
+        while(i<name.size()){
+            if(j<mask.size()&&(mask[j]=='?'||mask[j]==name[i])){++i;++j;}
+            else if(j<mask.size()&&mask[j]=='*'){last=j++;retry=i;}
+            else if(last!=std::string::npos){j=last+1;i=++retry;}
+            else return false;
+        }
+        while(j<mask.size()&&mask[j]=='*')++j;
+        return j==mask.size();
     }
     File* file(uint32_t h){if(h<handle_base||(h-handle_base)%4)return nullptr;const auto i=(h-handle_base)/4;return i<files_.size()&&files_[i].used?&files_[i]:nullptr;}
 public:
+    bool valid(uint32_t h){return file(h)!=nullptr;}
+    bool format_handle(uint32_t h){auto* f=file(h);return f&&f->format_handle;}
     ~BootFiles(){for(auto& f:files_)if(f.fp)std::fclose(f.fp);}
     void root_from_xbe(const char* xbe){root_=xbe;auto p=root_.find_last_of("/\\");root_=p==std::string::npos?".":root_.substr(0,p);}
     void mount_partitions(){
@@ -211,6 +252,23 @@ auto* f=file(h);if(!f)return false;if(f->fp)std::fclose(f->fp);*f=File{};return 
                 current=root_+"/partitions/"+std::string(1,"ECXYZ"[n-'1']);rest=name.substr(prefix.size()+1);
             }
         }
+        // XAPI opens a cache volume without a trailing slash for its first
+        // FATX format. Only the metadata sectors go to a bounded private file.
+        // The mounted directory, saves and the actual device are never formatted.
+        const bool format=rest.empty()&&up.size()==sizeof("/DEVICE/HARDDISK0/PARTITION3")-1&&
+            up.rfind("/DEVICE/HARDDISK0/PARTITION",0)==0&&up.back()>='3'&&up.back()<='5'&&
+            options==0x18&&access==0x100003&&disposition==1;
+        if(format){
+            current+=".fatx";
+            uint64_t bytes=0;bool dir=false;
+            if(!stat_path(current,bytes,dir)){
+#ifndef __vita__
+                struct stat st{};if(lstat(current.c_str(),&st)==0)return 0xc0000022u;
+#endif
+                auto* fp=std::fopen(current.c_str(),"wb");if(!fp)return 0xc0000022u;
+                std::fclose(fp);
+            }else if(dir||bytes>1024*1024)return 0xc000000du;
+        }
         const auto partition_prefix=root_+"/partitions/";
         // Root handles carry the original mount's authority. A disc path
         // named "partitions" must never grant writable partition access.
@@ -228,7 +286,7 @@ auto* f=file(h);if(!f)return false;if(f->fp)std::fclose(f->fp);*f=File{};return 
             auto end=rest.find('/',pos);if(end==std::string::npos)end=rest.size();
             auto part=rest.substr(pos,end-pos);pos=end+1;if(part.empty()||part==".")continue;
             if(part==".."||part.find(':')!=std::string::npos||part.find('\0')!=std::string::npos)return 0xc0000033u;
-            auto next=match(current,part);
+            auto next=match(current,part,!partition);
             if(next.empty()){
                 resolved=current+"/"+part;
                 if(!can_create||pos<rest.size()||(!want_dir&&!write_access))return 0xc0000034u;
@@ -254,10 +312,40 @@ auto* f=file(h);if(!f)return false;if(f->fp)std::fclose(f->fp);*f=File{};return 
             if(!dir&&!fp)return 0xc0000022u;
             created=missing;
             f.path=current;f.size=truncate||missing?0:size;f.fp=fp;f.dir=dir;f.used=true;f.pos=0;
-            f.partition=partition;f.writable=partition&&write_access&&!dir;f.readable=read_access;f.append_only=append_only;
+            f.format_handle=format;f.partition=partition;f.writable=partition&&write_access&&!dir;f.readable=read_access;f.append_only=append_only;
             handle=handle_base+uint32_t(i)*4;return 0;
         }
         return 0xc0000017u;
+    }
+    uint32_t directory(uint32_t h,const std::string& mask,bool restart,uint8_t* dst,uint32_t len,uint32_t& done){
+        done=0;
+        auto* f=file(h);
+        if(!f||!f->dir)return 0xc0000008u;
+        auto& names=f->entries;
+        if(restart||!f->listed){
+            f->listed=false;
+            if(!list(f->path,names))return 0xc0000185u;
+            const auto pat=upper(mask);
+            names.erase(std::remove_if(names.begin(),names.end(),[&](const std::string& n){
+                return !matches(pat,upper(n));
+            }),names.end());
+            std::sort(names.begin(),names.end());
+            f->pos=0;f->listed=true;
+        }
+        while(f->pos<names.size()){
+            const auto& n=names[f->pos];
+            uint64_t bytes=0;bool dir=false;
+            if(!stat_path(f->path+"/"+n,bytes,dir)){++f->pos;continue;}
+            const uint32_t count=uint32_t(n.size()),attr=dir?0x10:0x80;
+            if(len<64+count)return 0xc0000023u;
+            const uint64_t alloc=(bytes+4095)&~4095ull;
+            std::memset(dst,0,64);
+            std::memcpy(dst+40,&bytes,8);std::memcpy(dst+48,&alloc,8);
+            std::memcpy(dst+56,&attr,4);std::memcpy(dst+60,&count,4);
+            std::memcpy(dst+64,n.data(),count);
+            done=64+count;++f->pos;return 0;
+        }
+        return f->pos?0x80000006u:0xc000000fu;
     }
     uint32_t write_file(uint32_t h,const uint8_t* src,uint32_t bytes,bool explicit_offset,uint64_t offset,uint32_t& done){
         done=0;auto* f=file(h);if(!f||!f->fp)return 0xc0000008u;
@@ -265,6 +353,7 @@ auto* f=file(h);if(!f)return false;if(f->fp)std::fclose(f->fp);*f=File{};return 
         if(f->append_only||(explicit_offset&&offset==UINT64_MAX))offset=f->size;
         else if(!explicit_offset||offset==UINT64_MAX-1)offset=f->pos;
         if(f->raw_cache&&(offset>4096||bytes>4096-offset))return 0xc000000du;
+        if(f->format_handle&&(offset>1024*1024||bytes>1024*1024-offset))return 0xc000000du;
         if(offset>0x7fffffffull||bytes>0x7fffffffull-offset)return 0xc000000du;
         if(std::fseek(f->fp,static_cast<long>(offset),SEEK_SET))return 0xc0000185u;
         std::clearerr(f->fp);
@@ -276,6 +365,13 @@ auto* f=file(h);if(!f)return false;if(f->fp)std::fclose(f->fp);*f=File{};return 
     uint32_t device_control(uint32_t h,uint32_t code,uint8_t* out,uint32_t len,uint32_t& done){
         done=0;auto* f=file(h);if(!f)return 0xc0000008u;
         if(!f->partition&&!f->raw_cache)return 0xc0000010u;
+        if(code==0x74004u&&f->format_handle){
+            if(len<32||!out)return 0xc0000023u;
+            std::memset(out,0,32);
+            const uint64_t bytes=768ull*1024*1024;
+            std::memcpy(out+8,&bytes,8);out[20]=1;out[26]=1;
+            done=32;return 0;
+        }
         if(code!=0x70000u)return 0xc0000010u;
         if(len<24||!out)return 0xc0000023u;
         // Geometry of the virtual cache disk, not the Vita storage hardware.

@@ -16,7 +16,7 @@ set(GUEST "${TCNYC_GENERATED_DIR}/x86_func_mapping.cpp")
 foreach(i RANGE 0 63)
   list(APPEND GUEST "${TCNYC_GENERATED_DIR}/x86_recomp.${i}.cpp")
 endforeach()
-add_executable(tcnyc_entry_checkpoint ../boot_guest.cpp ${GUEST})
+add_executable(tcnyc_entry_checkpoint ../boot_guest.cpp "${REPO}/sdk/runtime/kernel/crypto.cpp" ${GUEST})
 target_include_directories(tcnyc_entry_checkpoint PRIVATE "${REPO}/sdk/runtime" "${TCNYC_GENERATED_DIR}")
 target_compile_features(tcnyc_entry_checkpoint PRIVATE cxx_std_17)
 target_compile_definitions(tcnyc_entry_checkpoint PRIVATE TCNYC_VITA_SEGMENTED=1)
@@ -26,7 +26,16 @@ if(TCNYC_HOST_ENTRY)
   target_link_libraries(tcnyc_entry_checkpoint PRIVATE Threads::Threads)
 else()
   include("$ENV{VITASDK}/share/vita.cmake")
+  option(TCNYC_USE_VITAGL "Use the experimental vitaGL presentation path" OFF)
+  if(TCNYC_USE_VITAGL)
+    target_compile_definitions(tcnyc_entry_checkpoint PRIVATE TCNYC_USE_VITAGL=1)
+    target_link_libraries(tcnyc_entry_checkpoint PRIVATE vitaGL SceLibKernel_stub SceAppUtil_stub
+      mathneon SceCommonDialog_stub SceSysmodule_stub zip z vitashark SceShaccCgExt
+      taihen_stub SceShaccCg_stub SceKernelDmacMgr_stub)
+  endif()
   target_link_libraries(tcnyc_entry_checkpoint PRIVATE SceIofilemgr_stub SceKernelThreadMgr_stub SceAppMgr_stub SceDisplay_stub SceSysmem_stub SceGxm_stub SceCtrl_stub m)
   vita_create_self(entry-checkpoint.self tcnyc_entry_checkpoint)
-  # Intentionally no VPK packaging: this is a boot checkpoint, not gameplay.
+  # Generated from the user's local XBE. Keep this build outside the checkout.
+  vita_create_vpk(TCNYC-B30.vpk TCNYC0030 entry-checkpoint.self
+    VERSION 00.30 NAME "TCNYC Boot B30")
 endif()
