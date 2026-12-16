@@ -168,11 +168,19 @@ class BootPresenter {
         const auto &a=verts_[0],&b=verts_[1],&c=verts_[2],&d=verts_[3];
         for(auto v:verts_)for(float f:{v.x,v.y,v.u,v.v})
             if(!std::isfinite(f)||std::abs(f)>16384){++skipped;return;}
-        if(a.x!=b.x||c.x!=d.x||a.y!=d.y||b.y!=c.y){++skipped;return;}
-        const int x0=std::max(0,int(std::round(std::min(a.x,c.x))));
-        const int y0=std::max(0,int(std::round(std::min(a.y,c.y))));
-        const int x1=std::min(int(width_),int(std::round(std::max(a.x,c.x))));
-        const int y1=std::min(int(height_),int(std::round(std::max(a.y,c.y))));
+        const bool rotated=a.x!=b.x||c.x!=d.x||a.y!=d.y||b.y!=c.y;
+        if(rotated){
+#ifdef TCNYC_USE_GXM
+            // The textured GXM path uses all four corners. The software
+            // sampler and solid fill only support axis-aligned rectangles.
+            if(!front_end||!scene_.native.active()||!enabled_||!texcoord_)
+#endif
+            {++skipped;return;}
+        }
+        const int x0=std::max(0,int(std::round(std::min({a.x,b.x,c.x,d.x}))));
+        const int y0=std::max(0,int(std::round(std::min({a.y,b.y,c.y,d.y}))));
+        const int x1=std::min(int(width_),int(std::round(std::max({a.x,b.x,c.x,d.x}))));
+        const int y1=std::min(int(height_),int(std::round(std::max({a.y,b.y,c.y,d.y}))));
         if(x0>=x1||y0>=y1)return;
         BootTexture texture;
         if(enabled_&&texcoord_&&!texture.bind(pages,offset_,format_,size_,stride_,palette_)){++skipped;return;}
