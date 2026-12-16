@@ -22,6 +22,8 @@ class BootFiles {
     std::string root_;
     struct Link {std::string name,target;};
     std::array<Link,32> links_{};
+    std::array<std::string,32> link_handles_{};
+    static constexpr uint32_t link_base=0x5000;
     static std::string normalize(std::string s){
         for(auto& c:s)if(c=='\\')c='/';
         if(s.rfind("/?" "?/",0)==0)s.erase(0,4);
@@ -136,13 +138,35 @@ public:
         for(auto& l:links_)if(!l.name.empty()&&l.name==name){l=Link{};return 0;}
         return 0xc0000034u;
     }
-    bool close(uint32_t h){auto* f=file(h);if(!f)return false;if(f->fp)std::fclose(f->fp);*f=File{};return true;}
+    uint32_t open_link(std::string name,uint32_t& handle){
+        name=upper(normalize(name));
+        for(const auto& l:links_)if(!l.name.empty()&&l.name==name){
+            for(size_t i=0;i<link_handles_.size();++i)if(link_handles_[i].empty()){
+                link_handles_[i]=l.target;
+                for(auto& ch:link_handles_[i])if(ch=='/')ch='\\';
+                handle=link_base+uint32_t(i)*4;return 0;
+            }
+            return 0xc0000017u;
+        }
+        return 0xc0000034u;
+    }
+    const std::string* link_target(uint32_t h)const{
+        if(h<link_base||(h-link_base)%4)return nullptr;
+        const auto i=(h-link_base)/4;
+        return i<link_handles_.size()&&!link_handles_[i].empty()?&link_handles_[i]:nullptr;
+    }
+    bool close(uint32_t h){
+        if(link_target(h)){link_handles_[(h-link_base)/4].clear();return true;}
+auto* f=file(h);if(!f)return false;if(f->fp)std::fclose(f->fp);*f=File{};return true;}
     // Disc is read-only; file writes confined to sandboxed partition handles. Never map a guest
     // path to a raw Vita device or arbitrary host path.
     uint32_t open(std::string name,uint32_t root_handle,uint32_t access,uint32_t options,uint32_t disposition,uint32_t& handle,std::string& resolved,bool& created){
         created=false;
         for(auto& c:name)if(c=='\\')c='/';
         auto up=upper(name);std::string current,rest;
+        // Fully qualified guest device/drive paths do not depend on a file handle.
+        const auto absolute=upper(normalize(name));
+        if((absolute.size()>=2&&absolute[1]==':')||absolute.rfind("/DEVICE/",0)==0)root_handle=0;
         if(root_handle){
             auto* f=file(root_handle);if(!f||!f->dir)return 0xc0000008u;
             current=f->path;rest=name;
