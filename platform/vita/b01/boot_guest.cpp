@@ -41,6 +41,7 @@ uint64_t x86_rdtsc(){stop("guest_clock_not_ported",0,0);}
 void x86_cpuid(X86Context& ctx){stop("cpuid_not_ported",ctx.eax,0);}
 int main(int argc,char** argv){
 #ifdef __vita__
+    (void)argc; (void)argv;
     sceIoMkdir("ux0:data/TrueCrimeNYC",0777);
     out=std::fopen("ux0:data/TrueCrimeNYC/boot.log","w");
     if(!out)return 1;
