@@ -224,7 +224,7 @@ class BootThreads {
 #endif
     }
 public:
-    void set_game_path(const char* path){files_.root_from_xbe(path);}
+    void set_game_path(const char* path){files_.root_from_xbe(path);files_.mount_partitions();}
     bool init(uint8_t* base,FILE* log,X86Context& ctx,uint32_t initial_top,uint32_t initial_stack){
         base_=base;log_=log;auto* t=reinterpret_cast<vita_guest::PageTable*>(base);
         constexpr uint32_t sys_bytes=slots*4096, stack_bytes=slots*stack_size;
@@ -299,6 +299,13 @@ public:
             if(iosb){write(iosb,status);write(iosb+4,done);}
             std::fprintf(log_,"[bound=unknown] file_read bytes=%u done=%u status=%08x\n",n,done,status);std::fflush(log_);
             ret(status,8);return true;
+        }
+        if(ord==218){
+            const auto iosb=a(1),len=a(3),cls=a(4);if(iosb)x86_guest_span(base_,iosb,8);
+            uint32_t done=0;const auto status=files_.volume(a(0),cls,len?x86_guest_span(base_,a(2),len):nullptr,len,done);
+            if(iosb){write(iosb,status);write(iosb+4,done);}
+            std::fprintf(log_,"[bound=unknown] volume_query class=%u bytes=%u status=%08x\n",cls,done,status);std::fflush(log_);
+            ret(status,5);return true;
         }
         if(ord==211){
             const auto iosb=a(1),len=a(3);if(iosb)x86_guest_span(base_,iosb,8);
