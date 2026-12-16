@@ -18,8 +18,10 @@ jobs:
             set -x
             arm-vita-eabi-g++ -std=c++17 -O1 -Wall -Wextra -Werror -DTCNYC_VITA_SEGMENTED -Isdk/runtime -c platform/vita/b01/boot_guest.cpp -o /output/boot_guest_arm.o
           '
+      - name: Compile host bridge for local original-entry replay
+        run: clang++ -std=c++17 -O1 -DTCNYC_VITA_SEGMENTED -Isdk/runtime -pthread -c platform/vita/b01/boot_guest.cpp -o /tmp/nyc-link-kit/boot_guest_host.o
       - uses: actions/upload-artifact@v4
         with:
           name: nyc-vita-bridge
-          path: /tmp/nyc-link-kit/boot_guest_arm.o
+          path: /tmp/nyc-link-kit/boot_guest_*.o
           retention-days: 3
