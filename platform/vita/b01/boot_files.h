@@ -53,6 +53,16 @@ class BootFiles {
 #endif
         return true;
     }
+    static bool ensure_dir(const std::string& path){
+        uint64_t size=0;bool dir=false;
+        if(stat_path(path,size,dir))return dir;
+#ifdef __vita__
+        sceIoMkdir(path.c_str(),0777);
+#else
+        mkdir(path.c_str(),0700);
+#endif
+        return stat_path(path,size,dir)&&dir;
+    }
     static std::string match(const std::string& parent,const std::string& name){
         uint64_t size=0;bool dir=false;
         const auto exact=parent+"/"+name;if(stat_path(exact,size,dir))return exact;
@@ -129,7 +139,8 @@ public:
     bool close(uint32_t h){auto* f=file(h);if(!f)return false;if(f->fp)std::fclose(f->fp);*f=File{};return true;}
     // Only extracted disc files and existing sandboxed partitions. Never map a guest
     // path to a raw Vita device or arbitrary host path.
-    uint32_t open(std::string name,uint32_t root_handle,uint32_t access,uint32_t options,uint32_t disposition,uint32_t& handle,std::string& resolved){
+    uint32_t open(std::string name,uint32_t root_handle,uint32_t access,uint32_t options,uint32_t disposition,uint32_t& handle,std::string& resolved,bool& created){
+        created=false;
         for(auto& c:name)if(c=='\\')c='/';
         auto up=upper(name);std::string current,rest;
         if(root_handle){
@@ -147,14 +158,21 @@ public:
                 current=root_+"/partitions/"+std::string(1,"ECXYZ"[n-'1']);rest=name.substr(prefix.size()+1);
             }
         }
-        if((access&0x40000000u)||(access&2u)||(options&0x1000u)||(disposition!=1&&disposition!=3))return 0xc0000022u;
+        const auto partition_prefix=root_+"/partitions/";
+        const bool partition=current.compare(0,partition_prefix.size(),partition_prefix)==0;
+        const bool create_dir=partition&&(options&1u)&&(disposition==2||disposition==3);
+        if((access&0x40000000u)||(access&2u)||(options&0x1000u)||(disposition!=1&&disposition!=3&&!create_dir))return 0xc0000022u;
         size_t pos=0;
         while(pos<rest.size()){
             auto end=rest.find('/',pos);if(end==std::string::npos)end=rest.size();
             auto part=rest.substr(pos,end-pos);pos=end+1;if(part.empty()||part==".")continue;
             if(part==".."||part.find(':')!=std::string::npos||part.find('\0')!=std::string::npos)return 0xc0000033u;
             auto next=match(current,part);
-            if(next.empty()){resolved=current+"/"+part;return 0xc0000034u;}
+            if(next.empty()){
+                resolved=current+"/"+part;
+                if(!create_dir||pos<rest.size()||!ensure_dir(resolved))return 0xc0000034u;
+                next=resolved;created=true;
+            }else if(create_dir&&disposition==2&&pos>=rest.size())return 0xc0000035u;
             current=std::move(next);
         }
         resolved=current;
