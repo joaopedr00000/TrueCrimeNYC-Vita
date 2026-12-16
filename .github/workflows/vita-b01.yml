@@ -15,6 +15,8 @@ jobs:
           cd platform/vita/b01
           clang++ -std=c++17 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined core_test.cpp -o /tmp/b01
           /tmp/b01
+          clang++ -std=c++17 -Wall -Wextra -Werror -O1 -g -pthread -fsanitize=address,undefined workload_test.cpp -o /tmp/b01-workload
+          /tmp/b01-workload
   armv7:
     runs-on: ubuntu-latest
     steps:
