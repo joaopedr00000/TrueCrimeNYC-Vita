@@ -27,5 +27,15 @@ int main(){
     C(m.unmap(0x80000000,4096));C(!m.span(0x80000000,1));C(m.span(0xf0000000,1)==ram.data());
     C(!m.unmap(0x80000000,8192));C(m.span(0x80001000,1)==ram.data()+4096);
     C(m.map(0xfffff000,other.data(),4096));C(m.span(0xffffffff,1)==other.data()+4095);
-    std::printf("B04 generated-memory ABI: %u checks passed\n",checks);
+    C(!m.pbus_span(0xfd001804u,4));
+    m.pbus_enabled=true;
+    C(!m.span(0xfd001804u,4));
+    C(X86_MEM32(0xfd001804u)==0u);
+    X86_MEM32(0xfd001804u)=0x00000007u;
+    C(X86_MEM32(0xfd001804u)==7u);
+    C(m.pbus_accesses==3u);
+    C(!m.pbus_span(0xfd001800u,4)); C(!m.pbus_span(0xfd001808u,4));
+    C(!m.pbus_span(0xfd001804u,2)); C(!m.pbus_span(0xfd001805u,4));
+    C(!m.pbus_span(0xfd001804u,8));
+    std::printf("B22 generated-memory ABI: %u checks passed\n",checks);
 }

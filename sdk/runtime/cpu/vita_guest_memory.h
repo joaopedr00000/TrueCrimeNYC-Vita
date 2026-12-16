@@ -11,6 +11,17 @@ struct PageTable {
     static constexpr uint32_t page_size=4096;
     static constexpr uint32_t page_count=1u<<20;
     uint8_t** pages;
+    // B22: opt-in software shadow for NV2A PBUS PCI command/status.
+    // Only the observed aligned dword is supported. This is not a GPU,
+    // not a hardware mapping and not a complete PCI config implementation.
+    bool pbus_enabled=false;
+    uint32_t pbus_command_status=0;
+    uint32_t pbus_accesses=0;
+    uint8_t* pbus_span(uint32_t addr,size_t bytes) noexcept {
+        if(!pbus_enabled || addr!=0xfd001804u || bytes!=4)return nullptr;
+        ++pbus_accesses;
+        return reinterpret_cast<uint8_t*>(&pbus_command_status);
+    }
     bool map(uint32_t guest,uint8_t* host,uint32_t bytes) noexcept {
         if(!pages || !host || !bytes || (guest&4095u) || (bytes&4095u) ||
             uint64_t(guest)+bytes>(uint64_t{1}<<32) ||
@@ -51,7 +62,10 @@ struct PageTable {
 extern "C" [[noreturn]] void tcnyc_guest_fault(uint32_t addr,size_t bytes);
 inline uint8_t* x86_guest_span(uint8_t* base,uint32_t addr,size_t bytes) {
     auto* t=reinterpret_cast<vita_guest::PageTable*>(base);
-    if(t)if(auto* p=t->span(addr,bytes))return p;
+    if(t){
+        if(auto* p=t->span(addr,bytes))return p;
+        if(auto* p=t->pbus_span(addr,bytes))return p;
+    }
     tcnyc_guest_fault(addr,bytes);
 }
 template<typename T> inline T* x86_guest_typed_ptr(uint8_t* base,uint32_t addr) {
