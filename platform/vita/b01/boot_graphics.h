@@ -91,7 +91,8 @@ public:
         SceGxmInitializeParams p{};p.displayQueueMaxPendingCount=1;p.displayQueueCallback=callback;
         p.displayQueueCallbackDataSize=sizeof(void*);p.parameterBufferSize=SCE_GXM_DEFAULT_PARAMETER_BUFFER_SIZE;
         int rc=sceGxmInitialize(&p);std::fprintf(log,"[build=B24] gxm_initialize rc=%d\n",rc);
-        if(rc<0)return false;initialized_=true;
+        if(rc<0)return false;
+        initialized_=true;
         unsigned offset=0;
         if(!vdm_.init(SCE_GXM_DEFAULT_VDM_RING_BUFFER_SIZE,false)||
            !vertex_.init(SCE_GXM_DEFAULT_VERTEX_RING_BUFFER_SIZE,false)||

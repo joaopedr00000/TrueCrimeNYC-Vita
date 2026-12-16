@@ -53,6 +53,75 @@ void x86_priv(X86Context&,uint32_t va,const char*){stop("privileged_op_not_porte
 uint32_t x86_trace(X86Context&,uint32_t va,uint32_t ret){stop("trace_not_ported",va,ret);}
 uint64_t x86_rdtsc(){stop("guest_clock_not_ported",0,0);}
 void x86_cpuid(X86Context& ctx){stop("cpuid_not_ported",ctx.eax,0);}
+// The local NTSC recompiler defines these weak guest functions. Trace the
+// high-level boundary before invoking its original implementation; do not
+// fabricate D3D success or skip state construction. Later native draw hooks
+// can replace the audited ABI independently.
+namespace {
+void d3d_checkpoint(const char* name,unsigned& count,X86Context& ctx,uint8_t* base){
+    if(++count>4)return;
+    auto* table=reinterpret_cast<vita_guest::PageTable*>(base);
+    uint32_t caller=0;
+    if(auto* p=table->span(ctx.esp,4))std::memcpy(&caller,p,4);
+    std::fprintf(out,"[build=B24] d3d_hook name=%s call=%u caller=%08x mode=original engine_frame=0\n",name,count,caller);
+    std::fflush(out);
+}
+}
+X86_EXTERN_FUNC(__imp__sub_002BEFB0);
+X86_FUNC(sub_002BEFB0) {
+    static unsigned count=0;
+    d3d_checkpoint("Direct3D_CreateDevice",count,ctx,base);
+    __imp__sub_002BEFB0(ctx,base);
+}
+
+X86_EXTERN_FUNC(__imp__sub_002BD740);
+X86_FUNC(sub_002BD740) {
+    static unsigned count=0;
+    d3d_checkpoint("D3DDevice_Clear",count,ctx,base);
+    __imp__sub_002BD740(ctx,base);
+}
+
+X86_EXTERN_FUNC(__imp__sub_002BC300);
+X86_FUNC(sub_002BC300) {
+    static unsigned count=0;
+    d3d_checkpoint("D3DDevice_DrawVerticesUP",count,ctx,base);
+    __imp__sub_002BC300(ctx,base);
+}
+
+X86_EXTERN_FUNC(__imp__sub_002BC580);
+X86_FUNC(sub_002BC580) {
+    static unsigned count=0;
+    d3d_checkpoint("D3DDevice_DrawIndexedVertices",count,ctx,base);
+    __imp__sub_002BC580(ctx,base);
+}
+
+X86_EXTERN_FUNC(__imp__sub_002B8A40);
+X86_FUNC(sub_002B8A40) {
+    static unsigned count=0;
+    d3d_checkpoint("D3DDevice_SetTexture",count,ctx,base);
+    __imp__sub_002B8A40(ctx,base);
+}
+
+X86_EXTERN_FUNC(__imp__sub_002BB730);
+X86_FUNC(sub_002BB730) {
+    static unsigned count=0;
+    d3d_checkpoint("D3DDevice_CreateVertexShader",count,ctx,base);
+    __imp__sub_002BB730(ctx,base);
+}
+
+X86_EXTERN_FUNC(__imp__sub_002BBC40);
+X86_FUNC(sub_002BBC40) {
+    static unsigned count=0;
+    d3d_checkpoint("D3DDevice_CreatePixelShader",count,ctx,base);
+    __imp__sub_002BBC40(ctx,base);
+}
+
+X86_EXTERN_FUNC(__imp__sub_002BECC0);
+X86_FUNC(sub_002BECC0) {
+    static unsigned count=0;
+    d3d_checkpoint("D3DDevice_Swap",count,ctx,base);
+    __imp__sub_002BECC0(ctx,base);
+}
 int main(int argc,char** argv){
 #ifdef __vita__
     (void)argc; (void)argv;
