@@ -37,12 +37,13 @@ int main() {
     vst1q_u32(out,vaddq_u32(vld1q_u32(in),vdupq_n_u32(1)));
     const bool neon=out[0]==2 && out[3]==5;
     std::fprintf(log,"[bound=unknown] operation=neon_correctness result=%s performance=unmeasured\n",neon?"pass":"fail");
-    FrameClock clock;clock.reset(sceKernelGetSystemTimeWide());
+    FrameClock clock;clock.reset(static_cast<uint64_t>(sceKernelGetSystemTimeWide()));
     for(int i=0;i<30;++i){
-        const auto deadline=clock.advance(),now=sceKernelGetSystemTimeWide();
+        const uint64_t deadline=clock.advance();
+        const uint64_t now=static_cast<uint64_t>(sceKernelGetSystemTimeWide());
         if(deadline>now) sceKernelDelayThread(static_cast<unsigned>(deadline-now));
     }
-    const auto finished=sceKernelGetSystemTimeWide();
+    const uint64_t finished=static_cast<uint64_t>(sceKernelGetSystemTimeWide());
     std::fprintf(log,"[bound=unknown] operation=frame_clock final_lateness_us=%" PRIu64 "\n",
         static_cast<uint64_t>(finished>clock.next_us?finished-clock.next_us:0));
     std::fclose(log);
