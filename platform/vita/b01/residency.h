@@ -40,6 +40,11 @@ public:
         return false;
     }
 };
+// Initial texture residency policy: 96 simultaneous entries, 32 MiB payload
+// plus 4 MiB provisional overhead; actual allocation bytes must be charged.
+inline constexpr size_t kTextureSlots=96;
+inline constexpr uint64_t kTextureBudget=36ull*1024*1024;
+using TextureResidency=Residency<kTextureSlots>;
 // Classify only with evidence, not based on frame rate alone. CPU/GPU samples
 // denote measured critical paths, not sums of overlapping worker durations.
 enum class Bound {Unknown,CPU,GPU,RAM,VMEM,Bandwidth,Mixed,WithinBudget};
