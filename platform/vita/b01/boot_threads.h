@@ -383,15 +383,28 @@ public:
             std::fprintf(log_,"[bound=unknown] file_open ordinal=%u path=%s resolved=%s access=%08x options=%08x status=%08x\n",ord,name.c_str(),resolved.c_str(),a(1),options,status);std::fflush(log_);
             ret(status,ord==202?6:9);return true;
         }
-        if(ord==219){
+        if(ord==219||ord==236){
             if(a(1)||a(2))return false; // async event/APC delivery not ported
             const uint32_t iosb=a(4),n=a(6),off=a(7);
             if(iosb)x86_guest_span(base_,iosb,8);
             uint64_t offset=0;if(off)std::memcpy(&offset,x86_guest_span(base_,off,8),8);
-            uint32_t done=0;const auto status=files_.read(a(0),n?x86_guest_span(base_,a(5),n):nullptr,n,off!=0,offset,done);
+            uint32_t done=0;auto* buffer=n?x86_guest_span(base_,a(5),n):nullptr;
+            const auto status=ord==236?files_.write_file(a(0),buffer,n,off!=0,offset,done):files_.read(a(0),buffer,n,off!=0,offset,done);
             if(iosb){write(iosb,status);write(iosb+4,done);}
-            std::fprintf(log_,"[bound=unknown] file_read bytes=%u done=%u status=%08x\n",n,done,status);std::fflush(log_);
+            std::fprintf(log_,"[bound=unknown] file_%s bytes=%u done=%u status=%08x\n",ord==236?"write":"read",n,done,status);std::fflush(log_);
             ret(status,8);return true;
+        }
+        if(ord==198||ord==226){
+            const uint32_t iosb=a(1);if(iosb)x86_guest_span(base_,iosb,8);
+            uint32_t status=0xc00000bbu;
+            if(ord==198)status=files_.flush(a(0));
+            else if(a(4)==14){
+                if(a(3)<8)status=0xc0000023u;
+                else {uint64_t pos=0;std::memcpy(&pos,x86_guest_span(base_,a(2),8),8);status=files_.set_position(a(0),pos);}
+            }
+            if(iosb){write(iosb,status);write(iosb+4,0);}
+            std::fprintf(log_,"[bound=unknown] file_control ordinal=%u status=%08x\n",ord,status);std::fflush(log_);
+            ret(status,ord==198?2:5);return true;
         }
         if(ord==218){
             const auto iosb=a(1),len=a(3),cls=a(4);if(iosb)x86_guest_span(base_,iosb,8);
