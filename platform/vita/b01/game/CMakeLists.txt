@@ -42,5 +42,5 @@ else()
   vita_create_self(entry-checkpoint.self tcnyc_entry_checkpoint)
   # Generated from the user's local XBE. Keep this build outside the checkout.
   vita_create_vpk(TCNYC-B33.vpk TCNYC0030 entry-checkpoint.self
-    VERSION 00.33 NAME "TCNYC Boot B33")
+    VERSION 00.33 NAME "True Crime - New York City")
 endif()
