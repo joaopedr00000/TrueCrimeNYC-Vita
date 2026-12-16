@@ -201,7 +201,7 @@ int main(){
     assert(world.uv_scale()==1);
     {
         BootPresenter hud;
-        std::vector<uint32_t> packet={0x1001760};
+        std::vector<uint32_t> packet={0x401760};
         for(unsigned i=0;i<16;++i)packet.push_back(i==0?0x42:i==3?0x40:2);
         for(uint32_t v:{0x4135cu,0u,0x417fcu,8u,0x40501818u})packet.push_back(v);
         for(unsigned i=0;i<4;++i){
