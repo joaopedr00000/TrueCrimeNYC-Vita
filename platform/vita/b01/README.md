@@ -28,3 +28,12 @@ Local host result: 21/21 checks passed, including alias identity, overflow, inva
 5. Test Manhattan streaming, collision, pedestrians, missions and save/load on real hardware. Measure frame times, allocation peaks, GPU submissions and I/O stalls.
 
 References: https://docs.vitasdk.org/group__SceSysmemUser.html ; https://docs.vitasdk.org/group__SceGxmUser.html ; https://github.com/Rinnegatamante/vitaGL ; https://github.com/TGP482/XboxXBE-Recomp .
+
+## B01 implementation increment
+- core.h adds a 256-entry high-address index with a collision fallback, checked spans, budget bookkeeping (381/112 MiB policies only), a drift-free 30 Hz deadline generator and GPU-only adaptive resolution policy.
+- workload.h adds a batch-only atomic work allocator, a scalar saturating PCM mixer and a BC1/BC3 mip-chain size estimator. Four host threads passed a 4096-job exactly-once test; this is not CapUnlocker validation.
+- vita_probe.cpp and CMakeLists.txt are a separate VitaSDK diagnostic executable; they query memory, initialize/terminate GXM, check controller and NEON and record timer lateness. No drawing, game code, audio hardware or asset conversion is integrated yet.
+- .github/workflows/vita-b01.yml runs host regressions and cross-compiles/links the diagnostic SELF using the official VitaSDK image. No release, game VPK, copyrighted assets or generated XBE code is uploaded.
+- Local Clang ASan/UBSan: core_test.cpp returned 29 checks passed; workload_test.cpp returned success (4096 jobs, PCM saturation and texture sizes). These are desktop correctness checks, not hardware performance.
+- Real integration still requires a legally owned matching default.xbe, an ARMv7 build, auditing raw guest pointers and dynamic memory commitment, GPU context/surfaces and shaders, DMR/CapUnlocker capability checks, audio/video and original game state/timing validation. The region mapper does not yet replace memory.cpp.
+- No claim of 30 FPS, <1 ms audio, shader throughput, or RAM peak is made until measured on hardware. Overclocking must be configured by the console owner and increases heat/power and may shorten lifespan.
