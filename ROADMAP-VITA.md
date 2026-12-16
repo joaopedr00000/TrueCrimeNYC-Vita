@@ -1,7 +1,7 @@
 # True Crime - New York City no PS Vita
 
 O código do port fica em [platform/vita/b01](platform/vita/b01/). As branches
-`main` e `vita/b01-memory-probe` recebem os mesmos commits. Os workflows
+`main`, `vita/b01-memory-probe` e `vita-b36-performance` recebem os mesmos commits. Os workflows
 rodam na segunda. Manter o título **True Crime - New York City** e o ID
 `TCNYC0030` para instalar sobre a versão anterior.
 
@@ -20,20 +20,43 @@ Referências para comparação no Git são `620120b` para a B32,
 do disco são privados. Os Actions publicam apenas ferramentas, testes
 e objetos abertos. Um workflow verde não comprova FPS no aparelho.
 
-## B34 em andamento
+## B34 a B38
 
-- [x] Localizar falhas de cor nos menus e geometria incompleta da cidade.
-- [x] Criar fundo independente de 960 × 544 em `boot_skyline.h`.
-- [x] Separar fundo e controles. Manter cenas 3D nas missões e oferecer o
-  fundo animado experimental em `city-menu.enable`.
-- [x] Corrigir formato, transparência e filtragem de letras e ícones.
-- [x] Aproveitar a RAM livre para leituras repetidas do disco com limite,
-  estatísticas e descarte sob pressão. Excluir saves e partições mutáveis.
-- [ ] Verificar título, Start, seleção, placa, cancelamento, transição
-  para INTRO.exm, personagem e HUD. Conferir o VPK e os dois workflows.
-- [ ] Validar no Vita real com log, foto do menu e tempo de quadro.
+| Versão | Mudança |
+| --- | --- |
+| B34 | Cache de leitura de até 12 MiB e correções de interface. O fundo alternativo desta experiência foi removido na B35. |
+| B35 | `ec2faf8` restaura o cenário do Xbox. `bfa338f` preserva materiais opacos e diferencia as passagens com transparência. Manter o cenário, os menus e os recursos originais em todas as versões futuras. |
+| B36 | `678dc9d` combina os dois ramos de otimização. Cache de até 4 MiB ao entrar em missão, redução sob pressão, reaproveitamento de vértices e limites de CDRAM. |
+| B37 | `2f4aeb9` adiciona o touchpad traseiro e corrige os centros dos analógicos. Referência para medir o desempenho. |
+| B38 | `6ccc5d5` grava texturas P8 em ordem sequencial, elimina divisões na ordenação dos blocos DXT e expande linhas da interface com operações inteiras. |
 
-## Prioridades após a B34
+## Controles desde a B37
+
+Com a tela voltada para o jogador, o painel traseiro aceita toques simultâneos.
+
+| Área traseira | Esquerda | Direita |
+| --- | --- | --- |
+| Superior | Branco | Preto |
+| Inferior | Clique do analógico esquerdo (L3) | Clique do analógico direito (R3) |
+
+A faixa central é neutra. Cruz, círculo, quadrado e triângulo correspondem
+a A, B, X e Y. L e R acionam os gatilhos. Select envia Back. Os direcionais
+e Start mantêm suas funções.
+
+## Próxima medição no Vita
+
+As versões B37 e B38 usam o mesmo ID e os mesmos módulos ARM de jogo
+pré-compilados. Testes sintéticos cobrem os controles, a conversão de
+texturas, o cache e a ABI. Sem execução dessas duas versões em emulador
+ou console. Testar primeiro a B38, depois usar a B37 para comparação.
+
+- [ ] Verificar menu, placa, cancelamento, primeira missão, personagem e HUD.
+- [ ] Testar cada região traseira, dois toques, soltura e repouso dos analógicos.
+- [ ] Comparar `boot-b37.log` e `boot-b38.log` na mesma cena e frequência.
+  A meta inicial de 15 FPS exige média de até 66,7 ms por quadro.
+  Priorizar a etapa mais lenta. Registrar quedas e picos de memória.
+
+## Prioridades após a B38
 
 1. **Estabilidade e controles**. Medir o pico de RAM e CDRAM na entrada,
    ao trocar de área e depois de voltar ao menu. Testar continuar jogo,
@@ -79,17 +102,5 @@ e objetos abertos. Um workflow verde não comprova FPS no aparelho.
   `mission_open` e `perf`. FPS é `fps_x10 / 10`. Os tempos são médias
   em microssegundos. Comparar quadros do mesmo trecho e excluir cargas.
 - Publicar apenas fontes e documentação com
-  `git push origin HEAD:refs/heads/vita/b01-memory-probe HEAD:refs/heads/main`.
-  Confirmar os dois hashes com `git ls-remote --heads origin`.
-
-### Continuação da B34
-
-A B34 mantém o título e o ID da B33. O arquivo `city-menu.enable` ao
-lado do XBE seleciona o cenário animado experimental. Sem esse arquivo,
-o caminho GXM usa uma ilustração estável e os controles originais.
-Ao carregar a missão, o desenho 3D normal retorna. A interface usa
-texturas alinhadas com canais expandidos e posições arredondadas.
-O cache de disco reserva até 192 blocos de 64 KiB sob demanda. Verificar
-`ram_cache_bytes`, `hits` e `misses` no log `boot-b34.log` antes de alterar
-esse limite. Se houver poucas reutilizações, avaliar um índice por arquivo
-e leituras antecipadas, medindo também o custo em RAM.
+  `git push origin HEAD:refs/heads/vita/b01-memory-probe HEAD:refs/heads/main HEAD:refs/heads/vita-b36-performance`.
+  Confirmar os três hashes com `git ls-remote --heads origin`.
