@@ -1,0 +1,24 @@
+name: Vita B01 smoke (not game)
+on:
+  push:
+    branches: ['vita/b01-memory-probe']
+    paths: ['platform/vita/b01/**', '.github/workflows/vita-b01.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          cd platform/vita/b01
+          clang++ -std=c++17 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined core_test.cpp -o /tmp/b01
+          /tmp/b01
+  armv7:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile and link platform probe
+        run: |
+          docker run --rm -v "$PWD:/workspace" -w /workspace vitasdk/vitasdk:2026.08 bash -ec 'arm-vita-eabi-g++ --version; cmake -S platform/vita/b01 -B /tmp/b01 -DCMAKE_BUILD_TYPE=Release; cmake --build /tmp/b01 --parallel 2; test -s /tmp/b01/b01-probe.self'
