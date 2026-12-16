@@ -2,7 +2,7 @@ name: Vita B01 smoke (not game)
 on:
   push:
     branches: ['vita/b01-memory-probe']
-    paths: ['platform/vita/b01/**', '.github/workflows/vita-b01.yml']
+    paths: ['platform/vita/b01/**', 'sdk/runtime/cpu/**', '.github/workflows/vita-b01.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -19,7 +19,9 @@ jobs:
           /tmp/b01-workload
           clang++ -std=c++17 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined residency_test.cpp -o /tmp/b02-residency
           /tmp/b02-residency
-          python3 -m unittest -v prepare_test
+          clang++ -std=c++17 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined -DTCNYC_VITA_SEGMENTED -I../../../sdk/runtime guest_abi_test.cpp -o /tmp/b04-guest
+          /tmp/b04-guest
+          python3 -m unittest -v prepare_test adapt_guest_test
           python3 prepare.py audit ../../.. > /tmp/b02-audit.json
   armv7:
     runs-on: ubuntu-latest
@@ -52,4 +54,20 @@ jobs:
         with:
           name: nyc-host-tools
           path: /tmp/nyc-host-tools.tar.gz
+          retention-days: 3
+  guest-abi:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile guest ABI tests for ARMv7 and package headers (no game data)
+        run: |
+          mkdir -p /tmp/nyc-abi
+          docker run --rm -v "$PWD:/workspace" -v /tmp/nyc-abi:/output -w /workspace vitasdk/vitasdk:2026.08 bash -ec 'arm-vita-eabi-g++ -std=c++17 -O2 -Wall -Wextra -Werror -DTCNYC_VITA_SEGMENTED -Isdk/runtime -c platform/vita/b01/guest_abi_test.cpp -o /output/guest_abi_test.o'
+          cp -r sdk/runtime/cpu /tmp/nyc-abi/
+          cp platform/vita/b01/adapt_guest.py /tmp/nyc-abi/
+          tar -C /tmp/nyc-abi -czf /tmp/nyc-abi.tar.gz cpu adapt_guest.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nyc-guest-abi
+          path: /tmp/nyc-abi.tar.gz
           retention-days: 3
