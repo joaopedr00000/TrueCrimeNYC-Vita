@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "core.h"
+#include "residency.h"
 #include <psp2/gxm.h>
 #include <psp2/ctrl.h>
 #include <psp2/io/stat.h>
@@ -14,7 +15,7 @@ int main() {
     sceIoMkdir("ux0:data/TrueCrimeNYC",0777);
     FILE* log=std::fopen("ux0:data/TrueCrimeNYC/b01-probe.log","w");
     if(!log) return 1;
-    std::fprintf(log,"[bound=unknown] build=B01 probe=platform gameplay=not_integrated\n");
+    std::fprintf(log,"[bound=unknown] build=B02 probe=platform gameplay=not_integrated\n");
     SceKernelFreeMemorySizeInfo info{};
     info.size=sizeof(info);
     int rc=sceKernelGetFreeMemorySize(&info);
@@ -28,7 +29,30 @@ int main() {
     params.parameterBufferSize=SCE_GXM_DEFAULT_PARAMETER_BUFFER_SIZE;
     const int gxm=sceGxmInitialize(&params);
     std::fprintf(log,"[bound=unknown] operation=gxm_initialize rc=%d gpu_timing=unavailable\n",gxm);
-    if(gxm>=0) std::fprintf(log,"[bound=unknown] operation=gxm_terminate rc=%d\n",sceGxmTerminate());
+    int map_rc=-1;
+    if(gxm>=0) {
+        constexpr unsigned bytes=256*1024;
+        const SceUID uid=sceKernelAllocMemBlock("tcnyc_b02_cdram",SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,bytes,nullptr);
+        std::fprintf(log,"%s operation=cdram_alloc bytes=%u rc=%d\n",uid<0?"[VMEM-bound]":"[bound=unknown]",bytes,uid);
+        if(uid>=0) {
+            void* ptr=nullptr;
+            const int base_rc=sceKernelGetMemBlockBase(uid,&ptr);
+            std::fprintf(log,"[bound=unknown] operation=cdram_base rc=%d\n",base_rc);
+            if(base_rc>=0 && ptr) {
+                map_rc=sceGxmMapMemory(ptr,bytes,SCE_GXM_MEMORY_ATTRIB_READ|SCE_GXM_MEMORY_ATTRIB_WRITE);
+                std::fprintf(log,"[bound=unknown] operation=gxm_map rc=%d bytes=%u\n",map_rc,bytes);
+                if(map_rc>=0) {
+                    const int unmap=sceGxmUnmapMemory(ptr);
+                    std::fprintf(log,"[bound=unknown] operation=gxm_unmap rc=%d\n",unmap);
+                    if(unmap<0)map_rc=unmap;
+                }
+            }
+            std::fprintf(log,"[bound=unknown] operation=cdram_free rc=%d\n",sceKernelFreeMemBlock(uid));
+        }
+        std::fprintf(log,"[bound=unknown] operation=gxm_terminate rc=%d\n",sceGxmTerminate());
+    }
+    Sample sample{}; // no GPU or CPU critical-path timing is available yet
+    log_sample(log,0,sample);
     SceCtrlData pad{};
     sceCtrlSetSamplingMode(SCE_CTRL_MODE_ANALOG);
     rc=sceCtrlPeekBufferPositive(0,&pad,1);
@@ -47,5 +71,5 @@ int main() {
     std::fprintf(log,"[bound=unknown] operation=frame_clock final_lateness_us=%" PRIu64 "\n",
         static_cast<uint64_t>(finished>clock.next_us?finished-clock.next_us:0));
     std::fclose(log);
-    return gxm<0 || !neon ? 1:0;
+    return gxm<0 || map_rc<0 || !neon ? 1:0;
 }
