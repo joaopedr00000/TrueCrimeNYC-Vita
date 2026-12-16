@@ -1,0 +1,163 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+#include "cpu/x86_ops.h"
+#include <array>
+#include <atomic>
+#include <vector>
+#include <cstdio>
+#include <cstring>
+#include <algorithm>
+#ifdef __vita__
+#include <psp2/kernel/threadmgr.h>
+#else
+#include <thread>
+#include <chrono>
+#endif
+namespace tcnyc::vita {
+struct ThreadExit {uint32_t status;};
+// Bounded bootstrap. Serialize guest execution until wait/dispatcher and
+// dynamic mapping lifetimes are ported. Native worker creation is real.
+class BootThreads {
+    static constexpr uint32_t slots=8, stack_size=2*1024*1024;
+    static constexpr uint32_t stack_base=0xd1000000, sys_base=0xb0000000;
+    struct Worker {
+        BootThreads* owner=nullptr;
+        uint32_t index=0, start=0, system=0, arg=0, stack=0, tls=0;
+        bool used=false, handle_open=false;
+        std::atomic<bool> suspended{false};
+        int result=0;
+#ifdef __vita__
+        SceUID native=-1;
+#else
+        std::thread native;
+#endif
+    };
+    std::array<Worker,slots> workers_{};
+    std::vector<uint8_t> backing_;
+    uint8_t* base_=nullptr; FILE* log_=nullptr;
+    std::atomic_flag gate_=ATOMIC_FLAG_INIT;
+    std::atomic<bool> stopping_{false};
+    static uint32_t handle(uint32_t i){return 0x100u+4*i;}
+    static uint32_t id(uint32_t i){return 0x10u+4*i;}
+    static uint32_t kpcr(uint32_t i){return sys_base+4096*i;}
+    static uint32_t ethread(uint32_t i){return kpcr(i)+0x400;}
+    static void sleep_tick(){
+#ifdef __vita__
+        sceKernelDelayThread(1000);
+#else
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+#endif
+    }
+    void lock(){while(gate_.test_and_set(std::memory_order_acquire))sleep_tick();}
+    void unlock(){gate_.clear(std::memory_order_release);}
+    void write(uint32_t a,uint32_t v){std::memcpy(x86_guest_span(base_,a,4),&v,4);}
+    uint32_t read(uint32_t a){uint32_t v;std::memcpy(&v,x86_guest_span(base_,a,4),4);return v;}
+    Worker* lookup(uint32_t h){if(h<handle(1)||(h-handle(0))%4)return nullptr;uint32_t i=(h-handle(0))/4;return i<slots&&workers_[i].used&&workers_[i].handle_open?&workers_[i]:nullptr;}
+    void setup(X86Context& ctx,uint32_t i,uint32_t top,uint32_t stack,uint32_t tls){
+        const auto k=kpcr(i),e=ethread(i),tls_va=top-tls;
+        write(k,0xffffffffu);write(k+4,top);write(k+8,top-stack);
+        write(k+0x18,k);write(k+0x1c,k);write(k+0x20,k+0x28);write(k+0x28,e);
+        write(e,0x00800006);write(e+0x1c,top);write(e+0x20,top-stack);write(e+0x28,tls_va);write(e+0x12c,id(i));
+        ctx={};ctx.esp=(tls_va&~15u)-16;ctx.fs_base=k;ctx.fcw=0x27f;ctx.mxcsr=0x1f80;ctx.thread_handle=handle(i);
+    }
+    void run(Worker& w){
+        while(w.suspended.load(std::memory_order_acquire)&&!stopping_.load(std::memory_order_acquire))sleep_tick();
+        lock();
+        if(!stopping_.load(std::memory_order_acquire)){
+            try{
+                X86Context ctx{};auto* base=base_;
+                const uint32_t top=stack_base+(w.index+1)*stack_size;
+                setup(ctx,w.index,top,w.stack+w.tls+0x1000,w.tls);
+                std::fprintf(log_,"[bound=unknown] thread_start id=%x system=%08x start=%08x context=%08x\n",id(w.index),w.system,w.start,w.arg);std::fflush(log_);
+                X86_PUSH32(w.arg);if(w.system)X86_PUSH32(w.start);X86_PUSH32(0);
+                x86_icall(ctx,base,w.system?w.system:w.start);
+            }catch(const ThreadExit& e){std::fprintf(log_,"[bound=unknown] thread_exit id=%x status=%08x\n",id(w.index),e.status);}
+            catch(...){w.result=2;stopping_.store(true,std::memory_order_release);}
+        }
+        unlock();
+    }
+#ifdef __vita__
+    static int native_entry(SceSize n,void* p){if(n!=sizeof(Worker*))return -1;Worker* w=nullptr;std::memcpy(&w,p,sizeof(w));w->owner->run(*w);return w->result;}
+#endif
+    bool launch(Worker& w){
+#ifdef __vita__
+        w.native=sceKernelCreateThread("tcnyc_guest",native_entry,0x10000100,512*1024,0,0,nullptr);
+        if(w.native<0)return false;
+        Worker* ptr=&w;const int rc=sceKernelStartThread(w.native,sizeof(ptr),&ptr);
+        if(rc<0){sceKernelDeleteThread(w.native);w.native=-1;return false;}return true;
+#else
+        try{w.native=std::thread([&w]{w.owner->run(w);});return true;}catch(...){return false;}
+#endif
+    }
+public:
+    bool init(uint8_t* base,FILE* log,X86Context& ctx,uint32_t initial_top,uint32_t initial_stack){
+        base_=base;log_=log;auto* t=reinterpret_cast<vita_guest::PageTable*>(base);
+        constexpr uint32_t sys_bytes=slots*4096, stack_bytes=slots*stack_size;
+        backing_.resize(sys_bytes+stack_bytes+4095u);
+        auto* p=reinterpret_cast<uint8_t*>((reinterpret_cast<uintptr_t>(backing_.data())+4095u)&~uintptr_t(4095u));
+        if(!t->map(sys_base,p,sys_bytes)||!t->map(stack_base,p+sys_bytes,stack_bytes))return false;
+        setup(ctx,0,initial_top,initial_stack,0);lock();return true;
+    }
+    int finish(bool abort){
+        if(abort)stopping_.store(true,std::memory_order_release);
+        unlock();int result=0;
+        for(auto& w:workers_){
+            lock();const bool used=w.used;
+            if(used&&w.suspended.load()){stopping_.store(true);w.suspended.store(false);result=2;}
+            unlock();if(!used)continue;
+#ifdef __vita__
+            if(w.native>=0){int status=0;int rc=sceKernelWaitThreadEnd(w.native,&status,nullptr);if(rc<0||status)result=2;sceKernelDeleteThread(w.native);w.native=-1;}
+#else
+            if(w.native.joinable())w.native.join();
+#endif
+            if(w.result)result=2;
+        }
+        return result;
+    }
+    bool dispatch(X86Context& ctx,uint32_t ord){
+        auto a=[&](uint32_t i){return read(ctx.esp+4+4*i);};
+        auto ret=[&](uint32_t value,uint32_t count){ctx.eax=value;ctx.esp+=4+4*count;};
+        if(ord==255||ord==254){
+            const uint32_t h=a(0),out_id=a(ord==255?4:1),start=a(ord==255?5:2),arg=a(ord==255?6:3);
+            const uint32_t stack=ord==255?std::max(a(2),0x10000u):0x10000u;
+            const uint32_t raw_tls=ord==255?a(3):0,system=ord==255?a(9):0;
+            const bool suspended=ord==255&&(a(7)&0xffu);
+            if(raw_tls>stack_size||uint64_t(stack)+raw_tls+0x1004>stack_size){ret(0xc0000017u,ord==255?10:5);return true;}
+            const uint32_t tls=(raw_tls+3)&~3u;
+            if(h)x86_guest_span(base_,h,4);
+            if(out_id)x86_guest_span(base_,out_id,4);
+            Worker* w=nullptr;for(uint32_t i=1;i<slots;++i)if(!workers_[i].used){w=&workers_[i];w->index=i;break;}
+            if(!w||stopping_.load()){ret(0xc0000017u,ord==255?10:5);return true;}
+            w->owner=this;w->start=start;w->system=system;w->arg=arg;w->stack=stack;w->tls=tls;w->used=true;w->handle_open=h!=0;w->suspended.store(suspended);
+            if(!launch(*w)){w->used=false;ret(0xc0000017u,ord==255?10:5);return true;}
+            if(h)write(h,handle(w->index));
+            if(out_id)write(out_id,id(w->index));
+            std::fprintf(log_,"[bound=unknown] native_thread_created ordinal=%u id=%x stack=%u tls=%u suspended=%d\n",ord,id(w->index),stack,tls,int(suspended));std::fflush(log_);
+            ret(0,ord==255?10:5);return true;
+        }
+        if(ord==187){auto* w=lookup(a(0));if(w)w->handle_open=false;ret(w?0:0xc0000008u,1);return true;}
+        if(ord==224){auto* w=lookup(a(0));if(!w){ret(0xc0000008u,2);return true;}const uint32_t prev=w->suspended.load()?1:0;if(a(1))write(a(1),prev);w->suspended.store(false);ret(0,2);return true;}
+        if(ord==104){ret(read(ctx.fs_base+0x28),0);return true;}
+        if(ord==291){
+            const uint32_t cs=a(0);x86_guest_span(base_,cs,28);
+            write(cs,0x00040001u);write(cs+4,0);write(cs+8,cs+8);write(cs+12,cs+8);
+            write(cs+16,0xffffffffu);write(cs+20,0);write(cs+24,0);ret(0,1);return true;
+        }
+        if(ord==277||ord==306||ord==294){
+            const uint32_t cs=a(0),me=read(ctx.fs_base+0x28);x86_guest_span(base_,cs,28);
+            const uint32_t owner=read(cs+24),rec=read(cs+20),count=read(cs+16);
+            // No simulated successful blocking wait.
+            if(ord==294){
+                if(owner!=me||!rec||count!=rec-1)return false;
+                write(cs+20,rec-1);write(cs+16,count-1);if(rec==1)write(cs+24,0);ret(0,1);return true;
+            }
+            if(owner==0&&count==0xffffffffu&&rec==0){write(cs+16,0);write(cs+20,1);write(cs+24,me);ret(ord==306?1:0,1);return true;}
+            if(owner==me&&rec&&count==rec-1&&rec<0x7fffffffu){write(cs+16,count+1);write(cs+20,rec+1);ret(ord==306?1:0,1);return true;}
+            if(ord==306){ret(0,1);return true;}
+            return false;
+        }
+        if(ord==258)throw ThreadExit{a(0)};
+        return false;
+    }
+};
+} // namespace tcnyc::vita
