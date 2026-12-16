@@ -37,6 +37,8 @@ class BootThreads {
     uint8_t* base_=nullptr; FILE* log_=nullptr;
     std::atomic_flag gate_=ATOMIC_FLAG_INIT;
     std::atomic<bool> stopping_{false};
+    // Guest shutdown notification list, ordered by signed priority.
+    static constexpr uint32_t shutdown_head=0x80000300u;
     static uint32_t handle(uint32_t i){return 0x100u+4*i;}
     static uint32_t id(uint32_t i){return 0x10u+4*i;}
     static uint32_t kpcr(uint32_t i){return sys_base+4096*i;}
@@ -96,7 +98,9 @@ public:
         backing_.resize(sys_bytes+stack_bytes+4095u);
         auto* p=reinterpret_cast<uint8_t*>((reinterpret_cast<uintptr_t>(backing_.data())+4095u)&~uintptr_t(4095u));
         if(!t->map(sys_base,p,sys_bytes)||!t->map(stack_base,p+sys_bytes,stack_bytes))return false;
-        setup(ctx,0,initial_top,initial_stack,0);lock();return true;
+        setup(ctx,0,initial_top,initial_stack,0);
+        write(shutdown_head,shutdown_head);write(shutdown_head+4,shutdown_head);
+        lock();return true;
     }
     int finish(bool abort){
         if(abort)stopping_.store(true,std::memory_order_release);
@@ -134,6 +138,37 @@ public:
             if(out_id)write(out_id,id(w->index));
             std::fprintf(log_,"[bound=unknown] native_thread_created ordinal=%u id=%x stack=%u tls=%u suspended=%d\n",ord,id(w->index),stack,tls,int(suspended));std::fflush(log_);
             ret(0,ord==255?10:5);return true;
+        }
+        if(ord==47){
+            // HAL_SHUTDOWN_REGISTRATION: routine, signed priority, LIST_ENTRY.
+            const uint32_t reg=a(0);const bool add=(a(1)&0xffu)!=0;
+            if(reg>0xfffffff0u)return false;
+            x86_guest_span(base_,reg,16);
+            const uint32_t node=reg+8;
+            if(node==shutdown_head)return false;
+            uint32_t cur=read(shutdown_head),prev=shutdown_head;
+            uint32_t found=0,after=0,before=0;
+            // Bound traversal and validate links before modifying any pointers.
+            for(unsigned n=0;cur!=shutdown_head;++n){
+                if(n==128 || cur<8 || read(cur+4)!=prev)return false;
+                x86_guest_span(base_,cur-8,16);
+                if(cur==node){found=cur;after=read(cur);before=prev;}
+                prev=cur;cur=read(cur);
+            }
+            if(read(shutdown_head+4)!=prev)return false;
+            if(found){write(before,after);write(after+4,before);write(node,node);write(node+4,node);}
+            if(add){
+                const uint32_t routine=read(reg);
+                if(!routine)return false;
+                const auto priority=static_cast<int32_t>(read(reg+4));
+                cur=read(shutdown_head);prev=shutdown_head;
+                while(cur!=shutdown_head&&static_cast<int32_t>(read(cur-4))>=priority){prev=cur;cur=read(cur);}
+                write(node,cur);write(node+4,prev);write(prev,node);write(cur+4,node);
+            }
+            std::fprintf(log_,"[bound=unknown] shutdown_notification registration=%08x add=%d\n",reg,int(add));std::fflush(log_);
+            // Registration is real; actual dispatch on guest firmware shutdown
+            // requires the separate lifecycle service, which is not ported yet.
+            ret(0,2);return true;
         }
         if(ord==187){auto* w=lookup(a(0));if(w)w->handle_open=false;ret(w?0:0xc0000008u,1);return true;}
         if(ord==224){auto* w=lookup(a(0));if(!w){ret(0xc0000008u,2);return true;}const uint32_t prev=w->suspended.load()?1:0;if(a(1))write(a(1),prev);w->suspended.store(false);ret(0,2);return true;}
