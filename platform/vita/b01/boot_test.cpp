@@ -59,6 +59,17 @@ int main(){
         }
         assert(done==rows);
     }
+    for(unsigned n=3;n<=12;++n){
+        unsigned v[24]{};
+        for(unsigned i=0;i<n;++i)v[i]=i+1;
+        unsigned next=n+StripJoin::padding(n);
+        assert(next%2==0);
+        for(unsigned i=0;i<4;++i)v[next+i]=100+i;
+        StripJoin::connect(v+n,n,v[n-1],v[next]);
+        for(unsigned i=n;i<next+2;++i)
+            assert(v[i]==v[i-1]||v[i-1]==v[i-2]||v[i]==v[i-2]);
+        assert(v[n-1]==n&&v[next]==100&&v[next+1]==101&&v[next+2]==102);
+    }
     auto full=VitaViewport::overlay(0,480,640,0,640,480);
     auto bar=VitaViewport::overlay(640,68,0,0,640,480);
     auto half=VitaViewport::overlay(320,0,640,480,640,480);

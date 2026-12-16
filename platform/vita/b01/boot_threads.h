@@ -50,6 +50,7 @@ class BootThreads {
     uint64_t started_=0;
     uint32_t references_=0,reads_=0,opens_=0,vm_calls_=0,alloc_calls_=0;
     uint64_t read_bytes_=0,last_flush_=0;
+    bool logged_profile_=false;
     void checkpoint(bool force=false){
         const auto now=now_us();
         if(force||now-last_flush_>=500000){std::fflush(log_);last_flush_=now;}
@@ -812,7 +813,7 @@ public:
         if(ord==301){
             const uint32_t status=a(0);
             const auto dos=dos_error(status);
-            std::fprintf(log_,"[bound=unknown] ntstatus=%08x dos_error=%u\n",status,dos);checkpoint();
+            if(status){std::fprintf(log_,"[bound=unknown] ntstatus=%08x dos_error=%u\n",status,dos);checkpoint();}
             ret(dos,1);return true;
         }
         if(ord==107){
@@ -886,7 +887,11 @@ public:
                 if(len<data.size()||!value){ret(0xc0000023u,5);return true;}
                 auto* p=x86_guest_span(base_,value,data.size());
                 std::memcpy(p,data.data(),data.size());
-                std::fprintf(log_,"[bound=unknown] guest_setting index=ff bytes=%u profile=virtual_utc\n",unsigned(data.size()));checkpoint();
+                if(!logged_profile_){
+                    logged_profile_=true;
+                    std::fprintf(log_,"[build=B39] guest_setting index=ff bytes=%u wide=%u\n",unsigned(data.size()),unsigned(wide));
+                    checkpoint();
+                }
                 ret(0,5);return true;
             }
             uint32_t v=0;

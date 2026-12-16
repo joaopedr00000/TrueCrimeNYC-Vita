@@ -36,6 +36,13 @@ class NativeScene {
         float transform[16];
         SceGxmTexture image;
     };
+    Batch pending_{};
+    bool pending_write_=false;
+    void submit(){
+        if(!pending_.n)return;
+        issue(pending_,pending_write_);
+        pending_.n=0;
+    }
     vita2d_texture* city_=nullptr;
     bool cached_=false,world_=false;
     bool drawing_=false,record_=false,pressure_=false;
@@ -180,7 +187,7 @@ class NativeScene {
 public:
     TexturePool pool;
     float projection_x=VitaViewport::projection(1.f);
-    unsigned calls=0,dropped=0,hits=0,uploads=0,effects=0;
+    unsigned calls=0,dropped=0,hits=0,uploads=0,effects=0,merged=0;
     uint64_t fence_us=0;
     bool can_reuse()const{return cached_;}
     unsigned capacity()const{return active()?geometry+ui+textures:0;}
@@ -195,8 +202,8 @@ public:
         SceKernelFreeMemorySizeInfo info{};info.size=sizeof info;
         if(sceKernelGetFreeMemorySize(&info)<0)return false;
         SceUID block=-1;
-        for(unsigned mib:{88u,72u,56u,40u,28u}){
-            if(info.size_cdram<=0||((mib+20u)<<20)>unsigned(info.size_cdram))continue;
+        for(unsigned mib:{80u,72u,56u,40u,28u}){
+            if(info.size_cdram<=0||((mib+32u)<<20)>unsigned(info.size_cdram))continue;
             block=sceKernelAllocMemBlock("tcnyc_gpu",SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,mib<<20,nullptr);
             if(block>=0){textures=(mib<<20)-geometry-ui;break;}
         }
@@ -218,7 +225,7 @@ public:
         // Never overwrite vertices or images referenced by a pending draw.
         fence_us=hits=uploads=effects=0;fx_src_=nullptr;
         fence();
-        ++frame_;calls=dropped=linear_=vb_=0;
+        ++frame_;calls=dropped=linear_=vb_=merged=0;
         record_=city_&&record&&!reuse;
         world_=false;
         if(!reuse){
@@ -251,11 +258,6 @@ public:
                                         SCE_GXM_TEXTURE_FORMAT_X8U8U8U8_1RGB;
             sceGxmTextureSetFormat(&b.image,format);
         }
-        b.vertices=reinterpret_cast<Vertex*>(arena_+vb_);vb_+=n*sizeof(Vertex);
-        for(unsigned i=0;i<n;++i){
-            const auto p=point(i);
-            b.vertices[i]={p.x,p.y,p.z,p.u,p.v};
-        }
         // Preserve vertical FOV and extend horizontal FOV. Xbox uses
         // reverse depth, while this target clears to 1 and tests LESS_EQUAL.
         for(unsigned i=0;i<4;++i){
@@ -264,9 +266,29 @@ public:
             b.transform[i*4+2]=m[i+12]-m[i+8];
             b.transform[i*4+3]=m[i+12];
         }
-        issue(b,write);world_=true;
+        const unsigned gap=StripJoin::padding(pending_.n);
+        const bool join=pending_.n&&pending_write_==write&&pending_.n+n+gap<=8192&&
+            n+gap<=(geometry-vb_)/sizeof(Vertex)&&
+            !std::memcmp(&pending_.image,&b.image,sizeof b.image)&&
+            !std::memcmp(pending_.transform,b.transform,sizeof b.transform);
+        if(!join)submit();
+        const unsigned padding=join?gap:0;
+        b.vertices=reinterpret_cast<Vertex*>(arena_+vb_)+padding;vb_+=(n+padding)*sizeof(Vertex);
+        for(unsigned i=0;i<n;++i){
+            const auto p=point(i);
+            b.vertices[i]={p.x,p.y,p.z,p.u,p.v};
+        }
+        if(join){
+            auto* end=pending_.vertices+pending_.n;
+            StripJoin::connect(end,pending_.n,end[-1],b.vertices[0]);
+            pending_.n+=padding+n;++merged;
+        }else{
+            pending_=b;pending_write_=write;
+        }
+        world_=true;
     }
     void wash(unsigned c){
+        submit();
         if(vita2d_pool_free_space()<256){++dropped;return;}
         // Draw into the city target, before the HUD. Keep the world depth.
         screen();
@@ -276,6 +298,7 @@ public:
     }
     template<class Texture>
     void particles(const Texture& t,const float* m,const uint32_t* words,unsigned count){
+        submit();
         if(!record_||!t.blocks||!count||count%24||count>2047)return;
         if(t.src!=fx_src_||t.w!=fx_w_||t.h!=fx_h_||t.fmt!=fx_fmt_){
             const unsigned stride=(t.w+7)&~7u,size=(stride*t.h*4+63)&~63u;
@@ -326,6 +349,7 @@ public:
     }
     template<class Texture,class Vertices>
     void overlay(const Texture& t,const Vertices& v,unsigned color,unsigned w,unsigned h,bool city){
+        submit();
         if(!(color>>24))return;
         if(vita2d_pool_free_space()<256){++dropped;return;}
         if(record_&&!city)compose();
@@ -353,7 +377,8 @@ public:
     }
     void finish(bool display){
         if(!drawing_)return;
-        if(display)compose();
+        if(display){submit();compose();}
+        else pending_.n=0;
         vita2d_end_drawing();drawing_=false;
         if(display)vita2d_swap_buffers();
     }

@@ -6,6 +6,18 @@
 #include <algorithm>
 
 namespace tcnyc::vita {
+// Join two independent triangle strips. Repeated end points generate
+// zero-area triangles. An extra duplicate restores winding after odd lengths.
+struct StripJoin {
+    static unsigned padding(unsigned count){return 2+(count&1);}
+    template<class Vertex>
+    static void connect(Vertex* gap,unsigned count,const Vertex& last,const Vertex& first){
+        gap[0]=last;
+        if(count&1)gap[1]=last;
+        gap[padding(count)-1]=first;
+    }
+};
+
 struct VitaViewport {
     float sx,sy,dx;
     // Preserve the aspect ratio of glyphs and sprites. Expand screen masks,
