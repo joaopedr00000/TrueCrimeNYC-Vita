@@ -28,12 +28,13 @@ class BootScene {
     Point unpack(const uint8_t* p,const uint8_t* skin)const{
         int16_t uv[2];
         std::memcpy(uv,p+(skin?16:10),4);
-        Point v{0,0,0,uv[0]/32767.f,uv[1]/32767.f};
+        constexpr float snorm=1.f/32767.f;
+        Point v{0,0,0,uv[0]*snorm,uv[1]*snorm};
         if(!skin){
             const float scale=uv_scale();
             v.u*=scale;v.v*=scale;
             int16_t xyz[3];std::memcpy(xyz,p,6);
-            v.x=xyz[0]/32767.f;v.y=xyz[1]/32767.f;v.z=xyz[2]/32767.f;
+            v.x=xyz[0]*snorm;v.y=xyz[1]*snorm;v.z=xyz[2]*snorm;
             return v;
         }
         float xyz[3];std::memcpy(xyz,p,12);
@@ -43,7 +44,7 @@ class BootScene {
             if(!skin[8+k])continue;
             int row=96+rows[k];
             if(row<0||row>189)continue;
-            const float w=skin[8+k]/255.f;
+            const float w=skin[8+k]*(1.f/255.f);
             const float* b=constants_.data()+row*4;
             auto dot=[&](int j){return xyz[0]*b[j]+xyz[1]*b[j+1]+xyz[2]*b[j+2]+b[j+3];};
             v.x+=w*dot(0);v.y+=w*dot(4);v.z+=w*dot(8);
@@ -119,14 +120,23 @@ public:
     // NTSC world programs multiply v2.xy by c179.zz. Other variants
     // use v2 as unscaled data. Recognize the multiply, including dual issue.
     void program(const uint32_t* data,unsigned n){
-        for(unsigned i=0;i<n;++i){
-            instruction_[instruction_word_++]=data[i];
-            if(instruction_word_!=4)continue;
+        if(scale_uv_)return; // Only this flag survives until the next program.
+        auto scaled=[](uint32_t a,uint32_t b,uint32_t d){
+            return (a&0x1ffffffu)==0x56641bu&&(b&0x0ff81800u)==0x09401800u&&
+                   !(d&2u)&&((d>>24)&12)==12;
+        };
+        if(instruction_word_){
+            while(n&&instruction_word_<4){instruction_[instruction_word_++]=*data++;--n;}
+            if(instruction_word_<4)return;
             instruction_word_=0;
-            const auto a=instruction_[1],b=instruction_[2],d=instruction_[3];
-            if((a&0x1ffffffu)==0x56641bu&&(b&0x0ff81800u)==0x09401800u&&
-               !(d&2u)&&((d>>24)&12)==12)scale_uv_=true;
+            if(scaled(instruction_[1],instruction_[2],instruction_[3])){scale_uv_=true;return;}
         }
+        // Inspect whole instructions in the push buffer without copying each word.
+        while(n>=4){
+            if(scaled(data[1],data[2],data[3])){scale_uv_=true;return;}
+            data+=4;n-=4;
+        }
+        while(n){instruction_[instruction_word_++]=*data++;--n;}
     }
     float uv_scale()const{
         const float factor=constants_[179*4+2];
