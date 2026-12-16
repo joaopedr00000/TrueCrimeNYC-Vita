@@ -139,6 +139,51 @@ public:
             std::fprintf(log_,"[bound=unknown] native_thread_created ordinal=%u id=%x stack=%u tls=%u suspended=%d\n",ord,id(w->index),stack,tls,int(suspended));std::fflush(log_);
             ret(0,ord==255?10:5);return true;
         }
+        if(ord==107){
+            const uint32_t d=a(0), routine=a(1), context=a(2);
+            auto* p=x86_guest_span(base_,d,0x1c);
+            std::memset(p,0,0x1c);p[0]=19;
+            write(d+0xc,routine);write(d+0x10,context);
+            std::fprintf(log_,"[bound=unknown] dpc_initialized addr=%08x routine=%08x context=%08x\n",d,routine,context);std::fflush(log_);
+            ret(0,3);return true;
+        }
+        if(ord==113){
+            const uint32_t t=a(0),kind=a(1);
+            if(kind>1)return false;
+            auto* p=x86_guest_span(base_,t,0x28);
+            if((p[0]==8||p[0]==9)&&p[3])return false; // no active timer cancellation yet
+            std::memset(p,0,0x28);p[0]=uint8_t(8+kind);p[2]=10;
+            write(t+8,t+8);write(t+12,t+8);
+            std::fprintf(log_,"[bound=unknown] timer_initialized addr=%08x kind=%u\n",t,kind);std::fflush(log_);
+            ret(0,2);return true;
+        }
+        if(ord==108||ord==112){
+            const uint32_t d=a(0),kind=a(1),value=a(2);
+            if(ord==108&&kind>1)return false;
+            if(ord==112&&(value==0||value>0x7fffffffu||kind>value))return false;
+            auto* p=x86_guest_span(base_,d,ord==108?16:20);
+            std::memset(p,0,ord==108?16:20);p[0]=uint8_t(ord==108?kind:5);p[2]=uint8_t(ord==108?4:5);
+            write(d+4,ord==108?uint32_t((value&0xff)!=0):kind);write(d+8,d+8);write(d+12,d+8);
+            if(ord==112)write(d+16,value);
+            ret(0,3);return true;
+        }
+        if(ord==24){
+            const uint32_t index=a(0),type=a(1),value=a(2),len=a(3),result=a(4);
+            uint32_t v=0;
+            switch(index){
+                case 7:v=1;break; // guest default English
+                case 8:case 9:case 0x11:break; // standard video, stereo, automatic DST
+                case 0x12:case 0x104:v=1;break;
+                case 0x103:v=0x00400100;break;
+                default:return false; // do not invent unknown EEPROM contents
+            }
+            if(result)write(result,4);
+            if(len<4||!value){ret(0xc0000023u,5);return true;}
+            if(type)write(type,4);
+            write(value,v);
+            std::fprintf(log_,"[bound=unknown] guest_setting index=%x value=%x\n",index,v);std::fflush(log_);
+            ret(0,5);return true;
+        }
         if(ord==47){
             // HAL_SHUTDOWN_REGISTRATION: routine, signed priority, LIST_ENTRY.
             const uint32_t reg=a(0);const bool add=(a(1)&0xffu)!=0;
