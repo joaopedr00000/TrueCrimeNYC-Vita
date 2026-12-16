@@ -162,10 +162,10 @@ public:
         for(auto& b:blocks_)b=Block{};
         allocated_=capacity_=0;
     }
-    // Trim only immutable cache blocks; keep file positions and handles intact.
-    void trim_cache(uint32_t blocks){
-        capacity_=std::min(capacity_,blocks);
-        while(allocated_>capacity_)blocks_[--allocated_]=Block{};
+    void trim_cache(uint32_t keep){
+        keep=std::min<uint32_t>(keep,blocks_.size());
+        while(allocated_>keep)blocks_[--allocated_]=Block{};
+        capacity_=std::min(capacity_,keep);
     }
     uint32_t cached_bytes()const{return allocated_*block_size;}
     uint32_t hits()const{return hits_;}
@@ -471,6 +471,16 @@ auto* f=file(h);if(!f)return false;if(f->fp)std::fclose(f->fp);*f=File{};return 
         }
         if(std::fseek(f->fp,static_cast<long>(offset),SEEK_SET))return 0xc0000185u;
         std::clearerr(f->fp);
+        // Cacheable reads fit one block. Read into owned staging once instead
+        // of copying guest -> cache after the driver -> staging -> guest path.
+        if(cache){
+            done=uint32_t(std::fread(cache->bytes.get(),1,bytes,f->fp));
+            if(done)std::memcpy(dst,cache->bytes.get(),done);
+            f->pos=offset+done;
+            if(std::ferror(f->fp))return 0xc0000185u;
+            cache->used=done;
+            return bytes&&!done?0xc0000011u:0;
+        }
         // Preserve the original short-read and EOF semantics for XAPI.
         while(done<bytes){
             const uint32_t n=std::min<uint32_t>(bytes-done,transfer_.size());
@@ -481,9 +491,6 @@ auto* f=file(h);if(!f)return false;if(f->fp)std::fclose(f->fp);*f=File{};return 
         }
         f->pos=offset+done;
         if(std::ferror(f->fp))return 0xc0000185u;
-        if(cache&&done){
-            std::memcpy(cache->bytes.get(),dst,done);cache->used=done;
-        }
         return bytes&&!done?0xc0000011u:0;
     }
     uint32_t info(uint32_t h,uint32_t cls,uint8_t* out,uint32_t len,uint32_t& done){

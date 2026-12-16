@@ -347,8 +347,16 @@ class BootThreads {
 public:
     bool mission_started=false;
     void cache_report(){
-        std::fprintf(log_,"[build=B36] ram_cache_bytes=%u hits=%u misses=%u physical_backing=%u virtual_backing=%u\n",
-                     files_.cached_bytes(),files_.hits(),files_.misses(),physical_used_,allocated_bytes_);
+#ifdef __vita__
+        SceKernelFreeMemorySizeInfo info{};info.size=sizeof info;
+        if(sceKernelGetFreeMemorySize(&info)>=0){
+            if(info.size_user<8*1024*1024)files_.trim_cache(0);
+            else if(info.size_user<24*1024*1024)files_.trim_cache(64);
+            std::fprintf(log_,"[build=B36] memory free_user=%d free_cdram=%d physical_backing=%u virtual_backing=%u\n",info.size_user,info.size_cdram,physical_used_,allocated_bytes_);
+        }
+#endif
+        std::fprintf(log_,"[build=B36] ram_cache_bytes=%u hits=%u misses=%u\n",
+                     files_.cached_bytes(),files_.hits(),files_.misses());
     }
 #ifdef __vita__
     BootStatus* progress=nullptr;
@@ -607,7 +615,7 @@ public:
             if(iosb){write(iosb,status);write(iosb+4,status?0:(created?2:1));}
             if(!status&&!mission_started&&BootFiles::is_mission(resolved)){
                 mission_started=true;
-                files_.trim_cache(64); // 4 MiB max once city streaming starts
+                files_.trim_cache(64); // reserve room for mission streaming
                 std::fprintf(log_,"[build=B36] mission_open file=%s background_cache=off\n",files_.basename_for(handle));
                 checkpoint(true);
             }

@@ -150,6 +150,8 @@ int main(){
     assert(files.hits()==1&&!std::memcmp(output.data(),expected.data()+2048,done));
     assert(!files.read(h,output.data(),4096,false,0,done)&&done==4096);
     assert(!std::memcmp(output.data(),expected.data()+4096,done));
+    files.trim_cache(1);
+    assert(files.cached_bytes()<=65536u);
     files.release_cache();
     assert(!files.cached_bytes());
     assert(files.close(h));std::remove(path.c_str());rmdir(temp);

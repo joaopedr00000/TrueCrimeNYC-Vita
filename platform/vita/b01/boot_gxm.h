@@ -72,9 +72,8 @@ class NativeScene {
             }
             if(same&&e.tag==tag){dst=e.image;e.frame=frame_;return true;}
             const unsigned size=t.palette?bytes*4:bytes;
-            if(size>textures-resident_){pressure_=true;return false;}
             const unsigned aligned=(size+63u)&~63u;
-            if(aligned>textures-resident_){pressure_=true;return false;}
+            if(aligned<size||resident_>textures||aligned>textures-resident_){pressure_=true;return false;}
             auto* data=arena_+geometry+ui+resident_;
             SceGxmTextureFormat fmt=SCE_GXM_TEXTURE_FORMAT_A8R8G8B8;
             if(t.blocks){
@@ -82,20 +81,27 @@ class NativeScene {
                 const unsigned step=t.fmt==12?8:16;
                 fmt=t.fmt==12?SCE_GXM_TEXTURE_FORMAT_UBC1_ABGR:
                     t.fmt==14?SCE_GXM_TEXTURE_FORMAT_UBC2_ABGR:SCE_GXM_TEXTURE_FORMAT_UBC3_ABGR;
-                for(unsigned y=0;y<h;++y)for(unsigned x=0;x<w;++x){
-                    auto* p=data+tile(x,y,edge)*step;
+                for(unsigned y=0;y<h;++y){
+                  const unsigned ypart=(y/edge)*edge*edge+spread(y&(edge-1));
+                  for(unsigned x=0;x<w;++x){
+                    auto* p=data+(ypart+(x/edge)*edge*edge+(spread(x&(edge-1))<<1))*step;
                     const auto* q=t.src+(y*w+x)*step;
                     if(step==8)std::memcpy(p,q,8);else std::memcpy(p,q,16);
+                  }
                 }
             }else{
                 const auto edge=std::min(t.w,t.h);
-                for(unsigned y=0;y<t.h;++y)for(unsigned x=0;x<t.w;++x){
-                    const unsigned src=tile(y,x,edge);
-                    std::memcpy(data+tile(x,y,edge)*4,t.palette+4*t.src[src],4);
+                for(unsigned y=0;y<t.h;++y){
+                    const unsigned ys=spread(y&(edge-1)),yb=(y/edge)*edge*edge;
+                    for(unsigned x=0;x<t.w;++x){
+                        const unsigned xs=spread(x&(edge-1)),b=yb+(x/edge)*edge*edge;
+                        const unsigned src=b+(ys<<1)+xs,dst=b+(xs<<1)+ys;
+                        std::memcpy(data+dst*4,t.palette+4*t.src[src],4);
+                    }
                 }
             }
             if(sceGxmTextureInitSwizzled(&dst,data,fmt,t.w,t.h,1)<0)return false;
-            resident_+=aligned;
+            resident_+=aligned; // charge only a successfully initialized texture
             sceGxmTextureSetUAddrMode(&dst,SCE_GXM_TEXTURE_ADDR_REPEAT);
             sceGxmTextureSetVAddrMode(&dst,SCE_GXM_TEXTURE_ADDR_REPEAT);
         }else{
@@ -104,7 +110,7 @@ class NativeScene {
             // explicitly so the A4R4G4B4 and A8 paths agree with the host.
             const unsigned stride=(t.w+7)&~7u,size=stride*t.h*4;
             const unsigned aligned=(size+63u)&~63u;
-            if(aligned>ui-linear_)return false;
+            if(aligned<size||linear_>ui||aligned>ui-linear_)return false;
             auto* data=arena_+geometry+linear_;
             for(unsigned y=0;y<t.h;++y){
                 auto* row=reinterpret_cast<uint32_t*>(data)+stride*y;
@@ -171,7 +177,7 @@ public:
         if(sceKernelGetFreeMemorySize(&info)<0)return false;
         SceUID block=-1;
         for(unsigned mib:{88u,72u,56u,40u,28u}){
-            if((mib+20u)<<20>unsigned(info.size_cdram))continue;
+            if(info.size_cdram<=0||((mib+20u)<<20)>unsigned(info.size_cdram))continue;
             block=sceKernelAllocMemBlock("tcnyc_gpu",SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,mib<<20,nullptr);
             if(block>=0){textures=(mib<<20)-geometry-ui;break;}
         }
@@ -196,9 +202,9 @@ public:
         world_=false;
         if(!reuse){
             cached_=false;
-            // Retain more streamed textures; recycle only after the GPU fence.
             if(pressure_||resident_>textures-textures/4){
-                pressure_=false;resident_=0;
+                pressure_=false;
+                resident_=0;
                 for(auto& e:cache_)e.src=nullptr;
             }
         }
