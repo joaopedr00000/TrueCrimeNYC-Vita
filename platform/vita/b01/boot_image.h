@@ -9,7 +9,14 @@ namespace tcnyc::vita {
 class BootImage {
     std::vector<uint8_t*> pages_;
     vita_guest::PageTable table_{nullptr};
-    std::vector<uint8_t> image_,stack_,kernel_;
+    std::vector<uint8_t> image_,stack_,kernel_,original_;
+    struct Section {uint32_t header,va,vsize,raw,rsize,refs;};
+    std::vector<Section> sections_;
+    Section* section(uint32_t header){
+        for(auto& s:sections_)if(s.header==header)return &s;
+        return nullptr;
+    }
+    void write_refs(Section& s){std::memcpy(table_.span(s.header+0x18,4),&s.refs,4);}
     static constexpr uint32_t stack_va=0xd0001000;
     static uint8_t* aligned(std::vector<uint8_t>& b) {
         return reinterpret_cast<uint8_t*>((reinterpret_cast<uintptr_t>(b.data())+4095u)&~uintptr_t(4095u));
@@ -21,6 +28,32 @@ public:
     BootImage& operator=(const BootImage&)=delete;
     uint8_t* base(){return reinterpret_cast<uint8_t*>(&table_);}
     vita_guest::PageTable& table(){return table_;}
+    // The image arena already maps the complete XBE, including shared pages.
+    // Load only the requested byte range, retaining other sections on shared
+    // pages. This is resident backing, not demand-paged executable protection.
+    uint32_t section_change(uint32_t header,bool load,FILE* log){
+        auto* s=section(header);
+        if(!s)return 0xc000000du;
+        if(load){
+            if(s->refs==0xffffffffu)return 0xc000000du;
+            if(!s->refs){
+                auto* dst=table_.span(s->va,s->vsize);
+                if(!dst||s->rsize>s->vsize||uint64_t(s->raw)+s->rsize>original_.size())return 0xc000000du;
+                std::memset(dst,0,s->vsize);
+                if(s->rsize)std::memcpy(dst,original_.data()+s->raw,s->rsize);
+            }
+            ++s->refs;
+        }else{
+            if(!s->refs)return 0xc000000du;
+            // Retain the virtual arena; clear an unloaded range on final
+            // reference only. The next load restores the original bytes.
+            --s->refs;
+            if(!s->refs)std::memset(table_.span(s->va,s->vsize),0,s->vsize);
+        }
+        write_refs(*s);
+        std::fprintf(log,"[bound=unknown] xbe_section op=%s header=%08x va=%08x bytes=%u refs=%u\n",load?"load":"unload",s->header,s->va,s->vsize,s->refs);std::fflush(log);
+        return 0;
+    }
     // Single-use boot loader. It maps the image and startup stack only;
     // the guest heap, TLS, kernel data, non-preload sections and imports
     // still require their complete kernel implementation.
@@ -56,6 +89,10 @@ public:
         const uint32_t sec_hdr=img.U32(0x120);
         for(size_t i=0;i<img.sections.size();++i){
             const auto& s=img.sections[i];
+            const uint32_t header=sec_hdr+uint32_t(i)*56;
+            if(!table_.span(header,56)||!s.vsize||!table_.span(s.va,s.vsize)||s.rsize>s.vsize||uint64_t(s.raw)+s.rsize>img.file.size()){error="invalid section mapping";return false;}
+            for(const auto& old:sections_)if(uint64_t(s.va)<uint64_t(old.va)+old.vsize&&uint64_t(old.va)<uint64_t(s.va)+s.vsize){error="overlapping section ranges";return false;}
+            sections_.push_back({header,s.va,s.vsize,s.raw,s.rsize,(s.flags&xbe::kPreload)?1u:0u});
             if(!(s.flags&xbe::kPreload))continue;
             if(s.rsize){
                 auto* dst=table_.span(s.va,s.rsize);
@@ -105,6 +142,7 @@ public:
         }
         if(!end){error="unterminated kernel imports";return false;}
         title=img.title_id;entry=img.entry;stack_top=stack_va+stack_bytes;
+        original_=std::move(img.file);
         return true;
     }
 };
