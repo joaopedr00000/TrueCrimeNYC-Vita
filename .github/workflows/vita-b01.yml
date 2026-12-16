@@ -17,10 +17,14 @@ jobs:
           /tmp/b01
           clang++ -std=c++17 -Wall -Wextra -Werror -O1 -g -pthread -fsanitize=address,undefined workload_test.cpp -o /tmp/b01-workload
           /tmp/b01-workload
+          clang++ -std=c++17 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined residency_test.cpp -o /tmp/b02-residency
+          /tmp/b02-residency
+          python3 -m unittest -v prepare_test
+          python3 prepare.py audit ../../.. > /tmp/b02-audit.json
   armv7:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - name: Compile and link platform probe
         run: |
-          docker run --rm -v "$PWD:/workspace" -w /workspace vitasdk/vitasdk:2026.08 bash -ec 'arm-vita-eabi-g++ --version; cmake -S platform/vita/b01 -B /tmp/b01 -DCMAKE_BUILD_TYPE=Release; cmake --build /tmp/b01 --parallel 2; test -s /tmp/b01/b01-probe.self'
+          docker run --rm -v "$PWD:/workspace" -w /workspace vitasdk/vitasdk:2026.08 bash -ec 'arm-vita-eabi-g++ --version; cmake -S platform/vita/b01 -B /tmp/b01 -DCMAKE_BUILD_TYPE=Release; cmake --build /tmp/b01 --parallel 2; test -s /tmp/b01/b01-probe.self; cmake -S platform/vita/b01 -B /tmp/b02-lto -DCMAKE_BUILD_TYPE=Release -DTCNYC_PROBE_LTO=ON; cmake --build /tmp/b02-lto --parallel 2; test -s /tmp/b02-lto/b01-probe.self'
