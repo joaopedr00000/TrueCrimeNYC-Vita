@@ -1,0 +1,25 @@
+name: B24 offline VitaSDK environment
+on:
+  push:
+    branches: ['vita/b01-memory-probe']
+    paths: ['.github/workflows/vita-b24-offline-sdk.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Export pinned SDK container without game code
+        run: |
+          docker pull vitasdk/vitasdk:2026.08
+          id=$(docker create vitasdk/vitasdk:2026.08)
+          docker export "$id" | gzip -1 > /tmp/vitasdk-rootfs.tar.gz
+          docker rm "$id"
+          ls -lh /tmp/vitasdk-rootfs.tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vita-b24-offline-sdk
+          path: /tmp/vitasdk-rootfs.tar.gz
+          retention-days: 1
+          compression-level: 0
