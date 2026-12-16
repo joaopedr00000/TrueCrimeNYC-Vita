@@ -57,6 +57,34 @@ int main(){
     assert(renderer.decode(ram,2,2,0,p,14));
     assert(renderer.decode(ram,2,2,0,p+14,10,false));
     assert(renderer.quads==1&&renderer.pixels()[3]==0xff123456);
+    // One BC1 triangle with a split constant upload crossing the c188 boundary.
+    int16_t pos[3][7]={{-32767,32767},{32767,32767},{-32767,-32767}};
+    std::memcpy(memory.data()+0x1000,pos,sizeof pos);
+    constexpr unsigned one=0x3f800000;
+    const uint32_t packet[]={
+        0x41720,0x1000,0x41760,0xe31,0x41ea4,187,
+        0x200b80,0,0,0,0,one,0,0,0,0x300b80,0,one,0,0,0,0,one,0,0,0,0,one,
+        0x81b00,0,0x02210c29,0x41b0c,0x40000000,
+        0x417fc,6,0x41810,0x02000000};
+    assert(!renderer.reuse_background());
+    assert(renderer.decode(ram,4,4,0,packet,std::size(packet)));
+    assert(renderer.triangles()==1&&renderer.pixels()[0]==0xffff0000);
+    renderer.end_frame(true);
+    for(int i=0;i<7;++i){
+        assert(renderer.reuse_background());
+        // Draw the overlay only on the first reuse. Its pixels must not stick.
+        assert(renderer.decode(ram,4,4,0,p,i?0:std::size(p)));
+        assert(renderer.pixels()[0]==(i?0xffff0000:0xff123456));
+        assert(!renderer.triangles());
+        renderer.end_frame(true);
+    }
+    assert(!renderer.reuse_background());
+    assert(renderer.decode(ram,4,4,0,p,0)&&renderer.pixels()[0]==0xff000000);
+    assert(BootFiles::is_mission("D:/Data/Missions/INTRO.exm"));
+    assert(BootFiles::is_mission("D:\\DATA\\MISSIONS\\B.EXM"));
+    assert(!BootFiles::is_mission("ux0:data/TrueCrimeNYC/Data/Missions/gLObaL.EXM"));
+    assert(!BootFiles::is_mission("D:/Data/Missions/Mision0.exm"));
+    assert(!BootFiles::is_mission("D:/Data/City/Brick_NYC.exm"));
     uint8_t sha[116]{},digest[20]{};
     crypto::ShaInit(sha);crypto::ShaUpdate(sha,reinterpret_cast<const uint8_t*>("abc"),3);
     crypto::ShaFinal(sha,digest);
@@ -76,5 +104,5 @@ int main(){
     assert(done==1986332&&output[0]==0xee&&output[done+1]==0xee);
     assert(!std::memcmp(output.data()+1,expected.data()+36864,done));
     assert(files.close(h));std::remove(path.c_str());rmdir(temp);
-    std::puts("B31 streaming,  object lifetime, APC queue, texture, split batch and SHA tests passed");
+    std::puts("B32 scene cache, streaming, object lifetime, APC queue, texture, split batch and SHA tests passed");
 }

@@ -124,6 +124,13 @@ class BootFiles {
     }
     File* file(uint32_t h){if(h<handle_base||(h-handle_base)%4)return nullptr;const auto i=(h-handle_base)/4;return i<files_.size()&&files_[i].used?&files_[i]:nullptr;}
 public:
+    static bool is_mission(const std::string& resolved){
+        const auto path=upper(normalize(resolved));
+        const auto pos=path.rfind("/MISSIONS/");
+        if(pos==std::string::npos||path.size()<4||path.compare(path.size()-4,4,".EXM"))return false;
+        const auto file=path.substr(pos+10);
+        return file!="MISION0.EXM"&&file!="GLOBAL.EXM";
+    }
     const char* basename_for(uint32_t h){
         auto* f=file(h);
         if(!f)return "?";

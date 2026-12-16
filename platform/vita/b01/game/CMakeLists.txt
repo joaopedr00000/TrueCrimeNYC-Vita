@@ -21,6 +21,7 @@ target_include_directories(tcnyc_entry_checkpoint PRIVATE "${REPO}/sdk/runtime" 
 target_compile_features(tcnyc_entry_checkpoint PRIVATE cxx_std_17)
 target_compile_definitions(tcnyc_entry_checkpoint PRIVATE TCNYC_VITA_SEGMENTED=1)
 target_compile_options(tcnyc_entry_checkpoint PRIVATE -O1)
+set_source_files_properties(../boot_guest.cpp PROPERTIES COMPILE_OPTIONS "-O3")
 if(TCNYC_HOST_ENTRY)
   find_package(Threads REQUIRED)
   target_link_libraries(tcnyc_entry_checkpoint PRIVATE Threads::Threads)
@@ -33,9 +34,9 @@ else()
       mathneon SceCommonDialog_stub SceSysmodule_stub zip z vitashark SceShaccCgExt
       taihen_stub SceShaccCg_stub SceKernelDmacMgr_stub)
   endif()
-  target_link_libraries(tcnyc_entry_checkpoint PRIVATE SceIofilemgr_stub SceKernelThreadMgr_stub SceAppMgr_stub SceDisplay_stub SceSysmem_stub SceGxm_stub SceCtrl_stub m)
+  target_link_libraries(tcnyc_entry_checkpoint PRIVATE SceIofilemgr_stub SceKernelThreadMgr_stub SceAppMgr_stub SceDisplay_stub SceSysmem_stub SceGxm_stub ScePower_stub SceCtrl_stub m)
   vita_create_self(entry-checkpoint.self tcnyc_entry_checkpoint)
   # Generated from the user's local XBE. Keep this build outside the checkout.
-  vita_create_vpk(TCNYC-B31.vpk TCNYC0030 entry-checkpoint.self
-    VERSION 00.31 NAME "TCNYC Boot B31")
+  vita_create_vpk(TCNYC-B32.vpk TCNYC0030 entry-checkpoint.self
+    VERSION 00.32 NAME "TCNYC Boot B32")
 endif()

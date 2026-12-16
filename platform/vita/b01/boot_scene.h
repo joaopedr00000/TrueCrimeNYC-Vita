@@ -11,7 +11,7 @@ namespace tcnyc::vita {
 // world pass supplies a row-major object-to-clip matrix in c188..c191.
 // Other declarations, skinning, secondary passes and shaders are separate.
 class BootScene {
-    static constexpr int width=320,height=240;
+    static constexpr int width=192,height=144;
     struct V {float x,y,q,u,v;};
     std::array<V,2> prev_{};
     unsigned run_=0;
@@ -42,19 +42,23 @@ class BootScene {
         ++triangles;
         const int left=int(std::max(0.f,x0)),right=int(std::min(float(width-1),x1));
         const int top=int(std::max(0.f,y0)),bottom=int(std::min(float(height-1),y1));
-        const float du=dy2/area,dv=-dy1/area;
+        const float inv_area=1.f/area;
+        const float du=dy2*inv_area,dv=-dy1*inv_area;
         for(int y=top;y<=bottom;++y){
             const auto k=y*width;
             const float xoff=left+.5f-a.x,yoff=y+.5f-a.y;
-            float u=(xoff*dy2-yoff*dx2)/area,v=(yoff*dx1-xoff*dy1)/area;
+            float u=(xoff*dy2-yoff*dx2)*inv_area,v=(yoff*dx1-xoff*dy1)*inv_area;
             for(int x=left;x<=right;++x,u+=du,v+=dv){
                 if(u<0||v<0||u+v>1)continue;
                 const float w=1-u-v;
                 const float q=a.q*w+b.q*u+c.q*v;
                 if(!(q>depth_[k+x]))continue;
-                float s=(a.u*w+b.u*u+c.u*v)/q,t=(a.v*w+b.v*u+c.v*v)/q;
-                if(!std::isfinite(s)||!std::isfinite(t))continue;
-                const auto col=tex.sample(s-std::floor(s),t-std::floor(t));
+                const float inv_q=1.f/q;
+                float s=(a.u*w+b.u*u+c.u*v)*inv_q,t=(a.v*w+b.v*u+c.v*v)*inv_q;
+                // Packed signed UVs interpolate within [-32768/32767, 1].
+                if(!(s>=-2&&s<=2&&t>=-2&&t<=2))continue;
+                s-=float(int(s));t-=float(int(t));
+                const auto col=tex.sample(s<0?s+1:s,t<0?t+1:t);
                 if((col>>24)<96)continue;
                 color_[k+x]=col|0xff000000u;
                 depth_[k+x]=q;
@@ -75,10 +79,10 @@ public:
         if(m==0x1ea4)constant_=(value&255)*4;
     }
     void constants(const uint32_t* data,uint32_t count){
-        for(unsigned i=0;i<count;++i,++constant_){
-            if(constant_>=188*4&&constant_<192*4)
-                std::memcpy(&matrix_[constant_-188*4],data+i,4);
-        }
+        const auto first=std::max(188u*4,constant_);
+        const auto end=std::min(192u*4,constant_+count);
+        if(first<end)std::memcpy(matrix_.data()+(first-188*4),data+(first-constant_),4*(end-first));
+        constant_+=count;
     }
     template<class Texture>
     void arrays(vita_guest::PageTable& pages,uint32_t value,const Texture& tex){
@@ -95,9 +99,16 @@ public:
         }
     }
     void resolve(uint32_t* dst,unsigned w,unsigned h)const{
-        for(unsigned y=0;y<h;++y){
-            const auto* src=color_.data()+(y*height/h)*width;
-            for(unsigned x=0;x<w;++x)*dst++=src[x*width/w];
+        if(!w||w>960||!h||color_.empty())return;
+        std::array<uint16_t,960> columns;
+        for(unsigned x=0;x<w;++x)columns[x]=uint16_t(x*width/w);
+        unsigned last=height;
+        for(unsigned y=0;y<h;++y,dst+=w){
+            const unsigned sy=y*height/h;
+            if(sy==last){std::memcpy(dst,dst-w,w*4);continue;}
+            const auto* src=color_.data()+sy*width;
+            for(unsigned x=0;x<w;++x)dst[x]=src[columns[x]];
+            last=sy;
         }
     }
 };

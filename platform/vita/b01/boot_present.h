@@ -78,7 +78,16 @@ struct BootTexture {
 
 class BootPresenter {
     BootScene scene_;
-    bool pending_=false;
+    bool pending_=false,reuse_=false;
+    unsigned age_=0;
+    // Bounds of the NV097 registers used by method(). Keep packets that
+    // start outside a range but increment into it.
+    static bool relevant(unsigned first,unsigned last){
+        return (first<=0x210&&last>=0x210)||(first<=0x1524&&last>=0x1518)||
+               (first<=0x1760&&last>=0x1720)||(first<=0x1810&&last>=0x17fc)||
+               (first<=0x18cc&&last>=0x18c8)||(first<=0x194c&&last>=0x194c)||
+               (first<=0x1b1c&&last>=0x1b00)||(first<=0x1ea4&&last>=0x1ea4);
+    }
     void resolve(){
         if(pending_&&scene_.triangles)scene_.resolve(pixels_.data(),width_,height_);
         pending_=false;
@@ -132,7 +141,7 @@ class BootPresenter {
         switch(m){
         case 0x1720:case 0x1760:case 0x1ea4:scene_.state(m,val);break;
         case 0x1810:
-            if(target_==back_&&primitive_==6&&enabled_){
+            if(!reuse_&&target_==back_&&primitive_==6&&enabled_){
                 BootTexture tex;
                 if(tex.bind(pages,offset_,format_,size_,stride_)&&tex.blocks){
                     scene_.arrays(pages,val,tex);pending_=true;
@@ -198,23 +207,42 @@ class BootPresenter {
 public:
     uint32_t quads=0,textured=0,skipped=0;
     static uint32_t abgr(uint32_t c){return 0xff000000u|((c&255)<<16)|(c&0xff00)|((c>>16)&255);}
-    unsigned triangles()const{return scene_.triangles;}
+    unsigned triangles()const{return reuse_?0:scene_.triangles;}
+    bool reuse_background(){
+        if(!scene_.triangles||age_>=7)return false;
+        reuse_=true;
+        return true;
+    }
+    bool reused()const{return reuse_;}
+    void end_frame(bool decoded){
+        if(!decoded)age_=7;
+        else if(reuse_)++age_;
+        else age_=0;
+        reuse_=false;
+    }
     const auto& pixels(){resolve();return pixels_;}
     bool decode(vita_guest::PageTable& pages,uint32_t width,uint32_t height,uint32_t back,
                 const uint32_t* words,size_t count,bool begin=true){
         if(!width||!height||width>960||height>544||!words)return false;
         if(begin){
-            scene_.begin();pending_=false;
+            if(!reuse_)scene_.begin();
+            pending_=false;
             width_=width;height_=height;target_=back_=back;
             quads=textured=skipped=vertices_=primitive_=0;
-            pixels_.assign(width*height,0xff000000);
+            if(reuse_){
+                pixels_.resize(width*height);
+                scene_.resolve(pixels_.data(),width,height);
+            }else pixels_.assign(width*height,0xff000000);
         }else if(width_!=width||height_!=height)return false;
         for(size_t i=0;i<count;){
             const uint32_t header=words[i++],n=(header>>18)&2047;
             if(n>count-i)return false;
-            if((header&0x1fff)==0xb80){scene_.constants(words+i,n);i+=n;continue;}
-            const uint32_t step=(header&0x40000000u)?0:4;
-            for(uint32_t j=0;j<n;++j)method(pages,(header&0x1fff)+step*j,words[i++]);
+            if(!n)continue;
+            const uint32_t m=header&0x1fff,step=(header&0x40000000u)?0:4;
+            if(m==0xb80)scene_.constants(words+i,n);
+            else if(relevant(m,m+step*(n-1)))
+                for(uint32_t j=0;j<n;++j)method(pages,m+step*j,words[i+j]);
+            i+=n;
         }
         return true;
     }
@@ -233,10 +261,12 @@ public:
             dst=static_cast<uint32_t*>(ptr);std::fill_n(dst,960*544,0xff000000u);
         }
         const unsigned width=std::min(960u,width_*544/height_);
+        std::array<uint16_t,960> columns;
+        for(unsigned x=0;x<width;++x)columns[x]=uint16_t(x*width_/width);
         for(unsigned y=0;y<544;++y){
             auto* row=pixels_.data()+(y*height_/544)*width_;
             auto* out=dst+y*960+(960-width)/2;
-            for(unsigned x=0;x<width;++x)out[x]=abgr(row[x*width_/width]);
+            for(unsigned x=0;x<width;++x)out[x]=abgr(row[columns[x]]);
         }
         SceDisplayFrameBuf fb{};fb.size=sizeof(fb);fb.base=dst;fb.pitch=960;
         fb.pixelformat=SCE_DISPLAY_PIXELFORMAT_A8B8G8R8;fb.width=960;fb.height=544;
