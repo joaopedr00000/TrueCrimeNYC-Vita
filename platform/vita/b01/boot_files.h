@@ -20,6 +20,27 @@ class BootFiles {
     struct File {FILE* fp=nullptr;std::string path;uint64_t size=0,pos=0;bool used=false,dir=false;};
     std::array<File,64> files_{};
     std::string root_;
+    struct Link {std::string name,target;};
+    std::array<Link,32> links_{};
+    static std::string normalize(std::string s){
+        for(auto& c:s)if(c=='\\')c='/';
+        if(s.rfind("/?" "?/",0)==0)s.erase(0,4);
+        while(s.size()>1&&s.back()=='/')s.pop_back();
+        return s;
+    }
+    bool expand_links(std::string& path){
+        for(unsigned depth=0;depth<32;++depth){
+            const auto u=upper(path);const Link* best=nullptr;
+            for(const auto& l:links_){
+                if(l.name.empty()||u.compare(0,l.name.size(),l.name)!=0)continue;
+                if(u.size()!=l.name.size()&&u[l.name.size()]!='/')continue;
+                if(!best||l.name.size()>best->name.size())best=&l;
+            }
+            if(!best)return true;
+            path=best->target+path.substr(best->name.size());
+        }
+        return false;
+    }
     static constexpr uint32_t handle_base=0x4000;
     static std::string upper(std::string s){for(auto& c:s)if(c>='a'&&c<='z')c=char(c-32);return s;}
     static bool stat_path(const std::string& p,uint64_t& size,bool& dir){
@@ -86,6 +107,25 @@ public:
         }else{w32(4,42);w32(8,4);std::memcpy(out+12,"FATX",4);}
         done=need;return 0;
     }
+    uint32_t create_link(std::string name,std::string target){
+        name=upper(normalize(name));target=normalize(target);
+        if(name.empty()||target.empty()||name.size()>256||target.size()>1024)return 0xc000000du;
+        if(name.find('\0')!=std::string::npos||target.find('\0')!=std::string::npos)return 0xc0000033u;
+        Link* slot=nullptr;
+        for(auto& l:links_){if(l.name==name){slot=&l;break;}if(l.name.empty()&&!slot)slot=&l;}
+        if(!slot)return 0xc0000017u;
+        // Store a guest namespace mapping, never a host symlink. Open still
+        // validates every path component against the sandbox.
+        const Link old=*slot;*slot={name,target};
+        std::string probe=name;
+        if(!expand_links(probe)){*slot=old;return 0xc0000033u;}
+        return 0;
+    }
+    uint32_t delete_link(std::string name){
+        name=upper(normalize(name));
+        for(auto& l:links_)if(!l.name.empty()&&l.name==name){l=Link{};return 0;}
+        return 0xc0000034u;
+    }
     bool close(uint32_t h){auto* f=file(h);if(!f)return false;if(f->fp)std::fclose(f->fp);*f=File{};return true;}
     // Only extracted disc files and existing sandboxed partitions. Never map a guest
     // path to a raw Vita device or arbitrary host path.
@@ -96,7 +136,7 @@ public:
             auto* f=file(root_handle);if(!f||!f->dir)return 0xc0000008u;
             current=f->path;rest=name;
         }else{
-            if(up.rfind("/?" "?/",0)==0){name.erase(0,4);up.erase(0,4);}
+            name=normalize(name);if(!expand_links(name))return 0xc0000033u;up=upper(name);
             if(up.rfind("D:",0)==0){current=root_;rest=name.substr(2);}
             else if(up=="/DEVICE/CDROM0"||up.rfind("/DEVICE/CDROM0/",0)==0){current=root_;rest=name.substr(14);}
             else{
