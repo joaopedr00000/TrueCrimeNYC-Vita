@@ -101,8 +101,8 @@ struct BootTexture {
 class BootPresenter {
     BootScene scene_;
     bool pending_=false,reuse_=false;
-    bool blending_=false;
-    uint32_t blend_dst_=0;
+    bool blending_=false,alpha_test_=false;
+    uint32_t blend_src_=1,blend_dst_=0;
     std::array<unsigned,16> targets_{};
     unsigned targets_used_=0;
     unsigned age_=0;
@@ -180,7 +180,12 @@ class BootPresenter {
                 if(blending_&&blend_dst_==1){scene_.reset_strip();break;}
                 BootTexture tex;
                 if(tex.bind(pages,offset_,format_,size_,stride_,palette_)&&tex.world()){
+                    // NV097 ONE,ZERO replaces the destination even with blend enabled.
+                    // Preserve alpha for cutouts and source-alpha passes.
+                    scene_.opaque=!alpha_test_&&(!blending_||(blend_src_==1&&blend_dst_==0));
                     scene_.arrays(pages,val,tex);pending_=true;
+                }else{
+                    scene_.reset_strip();
                 }
             }
             break;
@@ -190,6 +195,8 @@ class BootPresenter {
                std::find(targets_.begin(),targets_.begin()+targets_used_,val)==targets_.begin()+targets_used_)
                 targets_[targets_used_++]=val;
             break;
+        case 0x300:alpha_test_=val!=0;break;
+        case 0x344:blend_src_=val;break;
         case 0x304:blending_=val!=0;break;
         case 0x35c:scene_.depth_write=val!=0;break;
         case 0x348:blend_dst_=val;break;

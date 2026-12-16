@@ -203,11 +203,20 @@ public:
         if(reuse&&cached_)background();
     }
     template<class Texture,class PointAt>
-    void strip(const Texture& t,const float* m,unsigned n,PointAt point,bool write){
+    void strip(const Texture& t,const float* m,unsigned n,PointAt point,bool write,bool opaque){
         if(n<3)return;
         if(n>(geometry-vb_)/sizeof(Vertex)){++dropped;return;}
         Batch b{};b.n=n;
         if(!upload(t,b.image)){++dropped;return;}
+        // Override only this draw's descriptor. The same image can appear
+        // again with alpha testing or blending enabled later in the frame.
+        if(opaque){
+            const auto format=t.fmt==12?SCE_GXM_TEXTURE_FORMAT_UBC1_1BGR:
+                              t.fmt==14?SCE_GXM_TEXTURE_FORMAT_UBC2_1BGR:
+                              t.fmt==15?SCE_GXM_TEXTURE_FORMAT_UBC3_1BGR:
+                                        SCE_GXM_TEXTURE_FORMAT_X8U8U8U8_1RGB;
+            sceGxmTextureSetFormat(&b.image,format);
+        }
         b.vertices=reinterpret_cast<Vertex*>(arena_+vb_);vb_+=n*sizeof(Vertex);
         for(unsigned i=0;i<n;++i){
             const auto p=point(i);

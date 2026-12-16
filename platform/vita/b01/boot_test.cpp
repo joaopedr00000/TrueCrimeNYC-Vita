@@ -80,6 +80,20 @@ int main(){
     }
     assert(!renderer.reuse_background());
     assert(renderer.decode(ram,4,4,0,p,0)&&renderer.pixels()[0]==0xff000000);
+    // BC3 opaque RGB with zero alpha. A ONE/ZERO pass must keep the red
+    // surface. An alpha-tested pass with identical texture must reject it.
+    memory[9]=0xf8;
+    auto pass=[&](unsigned test,unsigned src,unsigned dst){
+        const uint32_t state[]={0x80300,test,1,0x80344,src,dst,
+            0x41b04,0x02210f29,0x417fc,6,0x41810,0x02000000};
+        assert(renderer.decode(ram,4,4,0,state,std::size(state)));
+        return renderer.pixels()[0];
+    };
+    assert(pass(0,1,0)==0xffff0000);
+    assert(pass(1,1,0)==0xff000000);
+    assert(pass(0,0x302,0x303)==0xff000000);
+    assert(pass(0,1,0)==0xffff0000);
+    memory[9]=0;
     // P8 uses x-first Morton addressing, including non-square textures.
     assert(BootTexture::morton(3,1,8,4)==7);
     assert(BootTexture::morton(7,3,8,4)==31);
