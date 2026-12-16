@@ -9,6 +9,8 @@
 #include <algorithm>
 #include <chrono>
 #include <limits>
+#include <memory>
+#include <new>
 #ifdef __vita__
 #include <psp2/kernel/threadmgr.h>
 #else
@@ -42,6 +44,91 @@ class BootThreads {
     struct Timer {uint32_t address=0,dpc=0,period_ms=0;uint64_t due_us=0;bool armed=false;};
     std::array<Timer,64> timers_{};
     bool pumping_=false;
+    struct Reserve {
+        uint32_t va=0,size=0,protect=0;
+        std::unique_ptr<uint8_t[]> storage;
+        uint8_t* aligned=nullptr;
+        std::vector<uint8_t> committed;
+    };
+    std::array<Reserve,128> reservations_{};
+    uint32_t allocated_bytes_=0;
+    static constexpr uint32_t virtual_budget=96u<<20;
+    vita_guest::PageTable& pages(){return *reinterpret_cast<vita_guest::PageTable*>(base_);}
+    Reserve* reservation(uint32_t va){
+        for(auto& r:reservations_)if(r.size&&va>=r.va&&uint64_t(va)<uint64_t(r.va)+r.size)return &r;
+        return nullptr;
+    }
+    bool range_free(uint32_t va,uint32_t len){
+        if(va<0x10000u||uint64_t(va)+len>0x7ffe0000ull)return false;
+        for(auto& r:reservations_)if(r.size&&uint64_t(va)<uint64_t(r.va)+r.size&&uint64_t(r.va)<uint64_t(va)+len)return false;
+        for(uint64_t p=va;p<uint64_t(va)+len;p+=4096)if(pages().pages[p>>12])return false;
+        return true;
+    }
+    void release(Reserve& r){
+        for(uint32_t i=0;i<r.committed.size();++i)if(r.committed[i])pages().unmap(r.va+i*4096,4096);
+        if(r.storage)allocated_bytes_-=r.size;
+        r=Reserve{};
+    }
+    uint32_t allocate_virtual(uint32_t& va,uint32_t& len,uint32_t flags,uint32_t protection){
+        constexpr uint32_t invalid=0xc000000d,conflict=0xc0000018,no_memory=0xc0000017;
+        if(!len||uint64_t(va)+len>0x7ffe0000ull||!(flags&0x3000u)||flags&~0x103000u)return invalid;
+        // Only RW/read-only metadata is represented; no guest code executes
+        // from these pages. Other protection types must be ported explicitly.
+        if(protection!=4&&protection!=2)return 0xc0000045;
+        const bool commit=(flags&0x1000)!=0,reserve=(flags&0x2000)!=0||(!va&&commit);
+        Reserve* slot=nullptr;bool created=false;
+        if(reserve){
+            uint32_t first=va&~0xffffu;
+            const uint64_t n=va?((uint64_t(va)+len+65535)&~65535ull)-first:(uint64_t(len)+65535)&~65535ull;
+            if(!n||n>0x7ffd0000u)return invalid;
+            const auto bytes=static_cast<uint32_t>(n);
+            if(!first){
+                if(flags&0x100000u){for(uint32_t p=(0x7ffe0000u-bytes)&~65535u;p>=0x10000u;p-=65536){if(range_free(p,bytes)){first=p;break;}}}
+                else{for(uint32_t p=0x10000u;uint64_t(p)+bytes<=0x7ffe0000ull;p+=65536){if(range_free(p,bytes)){first=p;break;}}}
+                if(!first)return no_memory;
+            }else if(!range_free(first,bytes))return conflict;
+            for(auto& r:reservations_)if(!r.size){slot=&r;break;}
+            if(!slot)return no_memory;
+            try{slot->committed.assign(bytes/4096,0);}catch(const std::bad_alloc&){return no_memory;}
+            slot->va=first;slot->size=bytes;slot->protect=protection;created=true;va=first;len=bytes;
+        }
+        if(!commit)return 0;
+        if(!slot)slot=reservation(va);
+        if(!slot)return 0xc0000045;
+        const uint32_t first=va&~4095u;
+        const uint64_t end=(uint64_t(va)+len+4095)&~4095ull;
+        if(end>uint64_t(slot->va)+slot->size){if(created)release(*slot);return conflict;}
+        // One backing allocation per reservation preserves contiguous raw spans.
+        // Reserve alone allocates only metadata; first commit pays full backing.
+        if(!slot->storage){
+            if(slot->size>virtual_budget-allocated_bytes_){if(created)release(*slot);return no_memory;}
+            slot->storage.reset(new(std::nothrow) uint8_t[slot->size+4095u]);
+            if(!slot->storage){if(created)release(*slot);return no_memory;}
+            slot->aligned=reinterpret_cast<uint8_t*>((reinterpret_cast<uintptr_t>(slot->storage.get())+4095u)&~uintptr_t(4095u));
+            allocated_bytes_+=slot->size;
+        }
+        for(uint32_t p=first;p<end;p+=4096){
+            auto idx=(p-slot->va)/4096;if(slot->committed[idx])continue;
+            auto* ptr=slot->aligned+idx*4096;
+            if(!pages().map(p,ptr,4096))return conflict; // invariant: reservation is exclusive
+            std::memset(ptr,0,4096);slot->committed[idx]=1;
+        }
+        va=first;len=static_cast<uint32_t>(end-first);return 0;
+    }
+    uint32_t free_virtual(uint32_t& va,uint32_t& len,uint32_t flags){
+        auto* r=reservation(va);if(!r)return 0xc000009f;
+        if(flags==0x8000){
+            if(va!=r->va||(len&&len!=r->size))return 0xc000000d;
+            len=r->size;release(*r);return 0;
+        }
+        if(flags!=0x4000)return 0xc000000d;
+        const uint32_t first=va&~4095u;const uint64_t end=len?(uint64_t(va)+len+4095)&~4095ull:uint64_t(r->va)+r->size;
+        if(end>uint64_t(r->va)+r->size)return 0xc000000d;
+        for(uint32_t p=first;p<end;p+=4096){
+            auto i=(p-r->va)/4096;if(r->committed[i]){pages().unmap(p,4096);r->committed[i]=0;}
+        }
+        va=first;len=static_cast<uint32_t>(end-first);return 0;
+    }
     static uint64_t now_us(){
 #ifdef __vita__
         return static_cast<uint64_t>(sceKernelGetSystemTimeWide());
@@ -183,6 +270,15 @@ public:
             std::fprintf(log_,"[bound=unknown] native_thread_created ordinal=%u id=%x stack=%u tls=%u suspended=%d\n",ord,id(w->index),stack,tls,int(suspended));std::fflush(log_);
             ret(0,ord==255?10:5);return true;
         }
+        if(ord==184||ord==199){
+            const uint32_t bp=a(0),sp=a(ord==184?2:1),flags=a(ord==184?3:2);
+            uint32_t va=read(bp),len=read(sp);
+            const uint32_t status=ord==184?allocate_virtual(va,len,flags,a(4)):free_virtual(va,len,flags);
+            if(!status){write(bp,va);write(sp,len);}
+            std::fprintf(log_,"[bound=unknown] virtual_memory ordinal=%u va=%08x bytes=%u flags=%x status=%08x backing=%u\n",ord,va,len,flags,status,allocated_bytes_);std::fflush(log_);
+            ret(status,ord==184?5:3);return true;
+        }
+        if(ord==174){ret(pages().span(a(0),1)?1:0,1);return true;}
         if(ord==301){
             const uint32_t status=a(0);
             uint32_t dos=0;
