@@ -65,7 +65,7 @@ uint8_t* x86_guest_span(uint8_t* base,uint32_t addr,size_t bytes) {
     }
     return slow_span(t,addr,bytes);
 }
-namespace {void vertical_blank(X86Context&,uint8_t*,bool);}
+namespace {void vertical_blank(X86Context&,uint8_t*,bool,bool=false);}
 void x86_kernel(X86Context& ctx,uint8_t* base,uint32_t ordinal){
     uint32_t ret=0;
     auto* t=reinterpret_cast<vita_guest::PageTable*>(base);
@@ -149,7 +149,10 @@ X86_FUNC(sub_002BEFB0) {
     done(ctx,gpu.create(base,arg(ctx,base,4),arg(ctx,base,5),out),6);
 }
 namespace {
-void vertical_blank(X86Context& ctx,uint8_t* base,bool wait){
+void vertical_blank(X86Context& ctx,uint8_t* base,bool wait,bool native_swap){
+#ifndef __vita__
+    (void)native_swap;
+#endif
     using namespace std::chrono;
     static steady_clock::time_point next{};
     static uint32_t shown=0;
@@ -158,7 +161,15 @@ void vertical_blank(X86Context& ctx,uint8_t* base,bool wait){
     if(!wait && steady_clock::now()<next)return;
     if(wait){
 #ifdef __vita__
-        if(sceDisplayWaitVblankStart()<0)stop("display_wait",gpu.device,0);
+        // A queued GXM swap already targets the next display refresh.
+        // Throttle fast frames, but do not add another interval to a late one.
+        // Explicit Xbox waits and the CPU scanout path stay synchronous.
+        static int last_swap=-1;
+        const int current=native_swap?sceDisplayGetVcount():-1;
+        if(!native_swap||current<0||last_swap<0||current==last_swap){
+            if(sceDisplayWaitVblankStart()<0)stop("display_wait",gpu.device,0);
+            if(native_swap)last_swap=sceDisplayGetVcount();
+        }else last_swap=current;
 #else
         std::this_thread::sleep_until(next);
 #endif
@@ -327,7 +338,7 @@ bool flush_commands(uint8_t* base){
     auto& pages=*reinterpret_cast<vita_guest::PageTable*>(base);
     const auto used=push-gpu.scratch;
     if(used>gpu.scratch_bytes||used%4)stop("invalid_push_span",push,used);
-    auto* words=reinterpret_cast<const uint32_t*>(x86_guest_span(base,gpu.scratch,gpu.scratch_bytes));
+    auto* words=reinterpret_cast<const uint32_t*>(x86_guest_span(base,gpu.scratch,used?used:4));
     const auto back=X86_MEM32(gpu.color[1]+4);
 #ifdef TCNYC_USE_GXM
     presenter.front_end=!threads->mission_started;
@@ -352,7 +363,9 @@ X86_FUNC(sub_0014B390) {
     const auto start=Clock::now();
     const auto previous_draw=stats.draw;
     __imp__sub_0014B390(ctx,base);
-    stats.submission+=FrameStats::elapsed(start)-(stats.draw-previous_draw);
+    const auto elapsed=FrameStats::elapsed(start);
+    const auto nested=stats.draw>=previous_draw?stats.draw-previous_draw:0;
+    if(elapsed>nested)stats.submission+=elapsed-nested;
 }
 // D3D_MakeRequestedSpace (LTCG, EAX and one stack argument). The Xbox
 // DMA consumer has no host counterpart. Consume a batch before reusing it.
@@ -407,7 +420,11 @@ X86_FUNC(sub_002BECC0) {
     }
     X86_MEM32(gpu.device)=gpu.scratch;
     const auto waiting=Clock::now();
+#ifdef TCNYC_USE_GXM
+    vertical_blank(ctx,base,true,decoded&&presenter.native().active());
+#else
     vertical_blank(ctx,base,true);
+#endif
     stats.wait+=FrameStats::elapsed(waiting);
     stats.record(swap,used,presenter.reused());
     presenter.end_frame(decoded);
@@ -427,7 +444,7 @@ int main(int argc,char** argv){
 #endif
     static char log_buffer[16384];
     if(out!=stderr)std::setvbuf(out,log_buffer,_IOFBF,sizeof log_buffer);
-    std::fprintf(out,"[build=B38] native_entry revision=b38-texture-cpu-v1\n");
+    std::fprintf(out,"[build=B38] native_entry revision=post-b38-source\n");
     std::fflush(out);
     int status=1;
     xbe_draw_radius_scale=.7f;
