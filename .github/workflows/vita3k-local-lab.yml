@@ -1,0 +1,30 @@
+name: Acquire open-source Vita3K for local lab
+on:
+  push:
+    branches: ['vita/b01-memory-probe']
+    paths: ['.github/workflows/vita3k-local-lab.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  emulator:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fetch official Linux x64 emulator release
+        run: |
+          curl -fLsS --retry 2 https://api.github.com/repos/Vita3K/Vita3K/releases/tags/continuous > /tmp/release.json
+          python3 - <<'PY'
+          import json
+          r=json.load(open('/tmp/release.json'))
+          for a in r['assets']: print(a['name'],a['size'])
+          assets=[a for a in r['assets'] if a['name'] in ('ubuntu-latest.zip','ubuntu-x64-latest.zip','ubuntu-x86_64-latest.zip')]
+          if not assets: raise SystemExit('No known Linux x64 ZIP in official release')
+          open('/tmp/url','w').write(assets[0]['browser_download_url'])
+          PY
+          curl -fLsS --retry 2 "$(cat /tmp/url)" -o /tmp/vita3k-linux.zip
+          unzip -tq /tmp/vita3k-linux.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vita3k-open-source-linux
+          path: /tmp/vita3k-linux.zip
+          retention-days: 1
