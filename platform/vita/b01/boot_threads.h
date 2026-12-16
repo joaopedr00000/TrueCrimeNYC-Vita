@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 #include "cpu/x86_ops.h"
+#include "boot_files.h"
 #include <array>
 #include <atomic>
 #include <vector>
@@ -37,6 +38,7 @@ class BootThreads {
 #endif
     };
     std::array<Worker,slots> workers_{};
+    BootFiles files_;
     std::vector<uint8_t> backing_;
     uint8_t* base_=nullptr; FILE* log_=nullptr;
     std::atomic_flag gate_=ATOMIC_FLAG_INIT;
@@ -222,6 +224,7 @@ class BootThreads {
 #endif
     }
 public:
+    void set_game_path(const char* path){files_.root_from_xbe(path);}
     bool init(uint8_t* base,FILE* log,X86Context& ctx,uint32_t initial_top,uint32_t initial_stack){
         base_=base;log_=log;auto* t=reinterpret_cast<vita_guest::PageTable*>(base);
         constexpr uint32_t sys_bytes=slots*4096, stack_bytes=slots*stack_size;
@@ -269,6 +272,38 @@ public:
             if(out_id)write(out_id,id(w->index));
             std::fprintf(log_,"[bound=unknown] native_thread_created ordinal=%u id=%x stack=%u tls=%u suspended=%d\n",ord,id(w->index),stack,tls,int(suspended));std::fflush(log_);
             ret(0,ord==255?10:5);return true;
+        }
+        if(ord==202||ord==190){
+            const uint32_t hp=a(0),attrs=a(2),iosb=a(3),options=a(ord==202?5:8);
+            x86_guest_span(base_,hp,4);if(iosb)x86_guest_span(base_,iosb,8);
+            x86_guest_span(base_,attrs,12);
+            const uint32_t root=read(attrs),str=read(attrs+4);
+            auto* s=x86_guest_span(base_,str,8);uint16_t n=0,cap=0;
+            std::memcpy(&n,s,2);std::memcpy(&cap,s+2,2);
+            if(n>cap||n>1024)return false;
+            std::string name;if(n)name.assign(reinterpret_cast<const char*>(x86_guest_span(base_,read(str+4),n)),n);
+            if(name.find('\0')!=std::string::npos)return false;
+            uint32_t handle=0;std::string resolved;
+            const auto status=files_.open(name,root,a(1),options,ord==202?1:a(7),handle,resolved);
+            if(!status)write(hp,handle);
+            if(iosb){write(iosb,status);write(iosb+4,status?0:1);}
+            std::fprintf(log_,"[bound=unknown] file_open ordinal=%u path=%s resolved=%s access=%08x options=%08x status=%08x\n",ord,name.c_str(),resolved.c_str(),a(1),options,status);std::fflush(log_);
+            ret(status,ord==202?6:9);return true;
+        }
+        if(ord==219){
+            if(a(1)||a(2))return false; // async event/APC delivery not ported
+            const uint32_t iosb=a(4),n=a(6),off=a(7);
+            if(iosb)x86_guest_span(base_,iosb,8);
+            uint64_t offset=0;if(off)std::memcpy(&offset,x86_guest_span(base_,off,8),8);
+            uint32_t done=0;const auto status=files_.read(a(0),n?x86_guest_span(base_,a(5),n):nullptr,n,off!=0,offset,done);
+            if(iosb){write(iosb,status);write(iosb+4,done);}
+            std::fprintf(log_,"[bound=unknown] file_read bytes=%u done=%u status=%08x\n",n,done,status);std::fflush(log_);
+            ret(status,8);return true;
+        }
+        if(ord==211){
+            const auto iosb=a(1),len=a(3);if(iosb)x86_guest_span(base_,iosb,8);
+            uint32_t done=0;const auto status=files_.info(a(0),a(4),len?x86_guest_span(base_,a(2),len):nullptr,len,done);
+            if(iosb){write(iosb,status);write(iosb+4,done);}ret(status,5);return true;
         }
         if(ord==184||ord==199){
             const uint32_t bp=a(0),sp=a(ord==184?2:1),flags=a(ord==184?3:2);
@@ -402,7 +437,7 @@ public:
             // requires the separate lifecycle service, which is not ported yet.
             ret(0,2);return true;
         }
-        if(ord==187){auto* w=lookup(a(0));if(w)w->handle_open=false;ret(w?0:0xc0000008u,1);return true;}
+        if(ord==187){if(files_.close(a(0))){ret(0,1);return true;}auto* w=lookup(a(0));if(w)w->handle_open=false;ret(w?0:0xc0000008u,1);return true;}
         if(ord==224){auto* w=lookup(a(0));if(!w){ret(0xc0000008u,2);return true;}const uint32_t prev=w->suspended.load()?1:0;if(a(1))write(a(1),prev);w->suspended.store(false);ret(0,2);return true;}
         if(ord==104){ret(read(ctx.fs_base+0x28),0);return true;}
         if(ord==291){
