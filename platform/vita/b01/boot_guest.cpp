@@ -449,7 +449,7 @@ X86_FUNC(sub_002BECC0) {
         const auto& pool=engine.pool;
         std::fprintf(out,"[build=B40] texture_worker_mask=%x jobs_cpu0=%u jobs_cpu1=%u jobs_cpu2=%u jobs_cpu3=%u batches=%u join_total_us=%llu\n",
             pool.mask,pool.jobs(0),pool.jobs(1),pool.jobs(2),pool.jobs(3),pool.dispatches,static_cast<unsigned long long>(pool.wait_us));
-        std::fprintf(out,"[build=B40] cpu_hud skin_batches=%u parallel_skin_vertices=%u inline_hud_quads=%u\n",presenter.skin_batches(),presenter.parallel_skin_vertices(),presenter.inline_quads);
+        std::fprintf(out,"[build=B40] cpu_hud skin_batches=%u parallel_skin_vertices=%u inline_hud_quads=%u main_cpu=%d main_affinity=%08x\n",presenter.skin_batches(),presenter.parallel_skin_vertices(),presenter.inline_quads,sceKernelGetCpuId(),unsigned(sceKernelGetThreadCpuAffinityMask(sceKernelGetThreadId())));
         std::fprintf(out,"[build=B40] mesh_bytes=%u mesh_hits=%u mesh_misses=%u reused_vertices=%u\n",
                      engine.mesh.bytes,engine.mesh.hits,engine.mesh.misses,engine.mesh.reused);
         std::fprintf(out,"[build=B40] gpu_draws=%u gpu_dropped=%u arena_bytes=%u resident_bytes=%u geometry_bytes=%u ui_bytes=%u fx=%u texture_hits=%u texture_uploads=%u fence_us=%llu merged_strips=%u projection_x1000=%u\n",engine.calls,engine.dropped,engine.used(),engine.resident_bytes(),engine.geometry_bytes(),engine.ui_bytes(),engine.effects,engine.hits,engine.uploads,static_cast<unsigned long long>(engine.fence_us),engine.merged,unsigned(engine.projection_x*1000.f));

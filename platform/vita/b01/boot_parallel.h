@@ -23,6 +23,18 @@ struct TextureRanges {
         return unsigned(uint64_t(rows)*part/total);
     }
 };
+// Claim disjoint blocks; relaxed ordering is sufficient for the counter.
+struct WorkClaims {
+    std::atomic<unsigned> next{0};
+    unsigned count,chunk;
+    WorkClaims(unsigned n,unsigned c):count(n),chunk(c?c:1){}
+    bool claim(unsigned& first,unsigned& last){
+        first=next.fetch_add(chunk,std::memory_order_relaxed);
+        if(first>=count)return false;
+        last=first+(count-first<chunk?count-first:chunk);
+        return true;
+    }
+};
 #ifdef __vita__
 class TexturePool {
     struct Worker {

@@ -65,6 +65,15 @@ int main(){
     assert(!sfx.play(0)&&sfx.mix(samples,256)&&samples[0]==6000);
     assert(BootPad::axis(0)==-32768&&BootPad::axis(255)==32767);
     for(int i=117;i<=138;++i)assert(BootPad::axis(i)==0);
+    for(unsigned n:{1u,31u,32u,33u,128u,255u,256u}){
+        WorkClaims claims(n,32);
+        unsigned first,last,covered=0;
+        while(claims.claim(first,last)){
+            assert(first==covered&&last>first&&last<=n);
+            covered=last;
+        }
+        assert(covered==n&&!claims.claim(first,last));
+    }
     assert(TextureRanges::lanes(4096,64,3)==1);
     assert(TextureRanges::lanes(262144,256,3)==4);
     for(unsigned helpers=0;helpers<=3;++helpers)for(unsigned rows=1;rows<302;++rows){
@@ -203,7 +212,7 @@ int main(){
         BootPresenter hud;
         std::vector<uint32_t> packet={0x401760};
         for(unsigned i=0;i<16;++i)packet.push_back(i==0?0x42:i==3?0x40:2);
-        for(uint32_t v:{0x4135cu,0u,0x417fcu,8u,0x40501818u})packet.push_back(v);
+        for(uint32_t v:{0x4035cu,0u,0x417fcu,8u,0x40501818u})packet.push_back(v);
         for(unsigned i=0;i<4;++i){
             const float xyzw[]={i<2?0.f:2.f,i==1||i==2?2.f:0.f,0.f,1.f};
             uint32_t bits[4];std::memcpy(bits,xyzw,sizeof bits);
