@@ -15,18 +15,31 @@ typedef double __attribute__((aligned(1), may_alias)) x86_f64u;
 
 #ifdef TCNYC_VITA_SEGMENTED
 #include "vita_guest_memory.h"
-#define X86_MEM8(a) (*(uint8_t*)x86_guest_span(base,(uint32_t)(a),1))
-#define X86_MEM16(a) (*(x86_u16u*)x86_guest_span(base,(uint32_t)(a),2))
-#define X86_MEM32(a) (*(x86_u32u*)x86_guest_span(base,(uint32_t)(a),4))
-#define X86_MEM64(a) (*(x86_u64u*)x86_guest_span(base,(uint32_t)(a),8))
-#define X86_MEMF32(a) (*(x86_f32u*)x86_guest_span(base,(uint32_t)(a),4))
-#define X86_MEMF64(a) (*(x86_f64u*)x86_guest_span(base,(uint32_t)(a),8))
+// Inline the ordinary mapped access in the translated engine. Leave
+// cross-page validation, MMIO and faults in the shared slow path.
+template<unsigned Bytes> inline __attribute__((always_inline))
+uint8_t* x86_scalar_ptr(uint8_t* base,uint32_t addr) {
+    static_assert(Bytes>=1&&Bytes<=16);
+    auto* table=reinterpret_cast<vita_guest::PageTable*>(base);
+    const unsigned offset=addr&4095u;
+    if(__builtin_expect(offset<=4096u-Bytes,1)&&table&&table->pages){
+        auto* page=table->pages[addr>>12];
+        if(__builtin_expect(page!=nullptr,1))return page+offset;
+    }
+    return x86_guest_span(base,addr,Bytes);
+}
+#define X86_MEM8(a) (*(uint8_t*)x86_scalar_ptr<1>(base,(uint32_t)(a)))
+#define X86_MEM16(a) (*(x86_u16u*)x86_scalar_ptr<2>(base,(uint32_t)(a)))
+#define X86_MEM32(a) (*(x86_u32u*)x86_scalar_ptr<4>(base,(uint32_t)(a)))
+#define X86_MEM64(a) (*(x86_u64u*)x86_scalar_ptr<8>(base,(uint32_t)(a)))
+#define X86_MEMF32(a) (*(x86_f32u*)x86_scalar_ptr<4>(base,(uint32_t)(a)))
+#define X86_MEMF64(a) (*(x86_f64u*)x86_scalar_ptr<8>(base,(uint32_t)(a)))
 #define X86_PTR(T,a) (x86_guest_typed_ptr<T>(base,(uint32_t)(a)))
 inline X86Xmm x86_guest_load_xmm(uint8_t* base,uint32_t addr) {
-    X86Xmm v; std::memcpy(&v,x86_guest_span(base,addr,16),16); return v;
+    X86Xmm v; std::memcpy(&v,x86_scalar_ptr<16>(base,addr),16); return v;
 }
 inline void x86_guest_store_xmm(uint8_t* base,uint32_t addr,const X86Xmm& v) {
-    std::memcpy(x86_guest_span(base,addr,16),&v,16);
+    std::memcpy(x86_scalar_ptr<16>(base,addr),&v,16);
 }
 #else
 #define X86_MEM8(a) (*(uint8_t*)(base + (uint32_t)(a)))

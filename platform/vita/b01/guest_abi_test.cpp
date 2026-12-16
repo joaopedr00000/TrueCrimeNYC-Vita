@@ -26,6 +26,8 @@ int main(){
     C(!m.map(0x80001000,other.data(),4096)); C(m.map(0x80002000,other.data(),4096));
     C(m.span(0x80000000,8192)==ram.data()); C(!m.span(0x80001fff,2));
     C(!m.span(0xffffffff,2)); C(!m.span(0,1));C(!m.span(0x80000000,0));
+    C(x86_scalar_ptr<8>(base,0x80000ff8)==ram.data()+4088);
+    C(x86_scalar_ptr<16>(base,0x80000ff9)==ram.data()+4089);
     X86_MEM32(0x80000fff)=0x12345678;C(X86_MEM32(0xf0000fff)==0x12345678);
     X86_MEMF32(0x80000004)=3.25f; C(X86_MEMF32(0xf0000004)==3.25f);
     X86Context ctx{};ctx.esi=0x80000000;ctx.edi=0xf0000001;ctx.ecx=4;
