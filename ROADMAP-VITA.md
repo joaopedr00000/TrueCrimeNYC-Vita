@@ -30,12 +30,38 @@ e objetos abertos. Um workflow verde não comprova FPS no aparelho.
 | B37 | `2f4aeb9` adiciona o touchpad traseiro e corrige os centros dos analógicos. Referência para medir o desempenho. |
 | B38 | `6ccc5d5` grava texturas P8 em ordem sequencial, elimina divisões na ordenação dos blocos DXT e expande linhas da interface com operações inteiras. |
 
-## Correções em código após a B38
+## B39 experimental
 
-**Sem novo VPK.** Os pacotes B37 e B38 anteriores não incluem estas
-mudanças. Antes de distribuir outra versão, medir a eficiência no Vita.
-A meta inicial é sustentar 15 FPS na missão, com o menu original e sem
-perda de comandos ou texturas.
+O pacote de teste da B39 foi compilado com o código em `611c78e`, os módulos
+ARM privados do Xbox usados na B38 e a libvita2d fixada na B33. Preserva
+`TCNYC0030`. Salvar uma cópia de `partitions/` antes da instalação.
+
+- `5080c8d` restaura a repetição da textura em malhas estáticas como as
+  grades. O programa de vértices do Xbox multiplica as coordenadas pelo
+  valor do material em c179.z. A geometria e a transparência são preservadas.
+- `68d9046` reproduz eventos do banco Globals com até seis vozes mono,
+  reamostradas para a saída estéreo de 48 kHz. Usa os arquivos originais
+  `Data/Sounds/Globals.sdb` e `Data/Sounds/Globals.xwb`. O teste local leu
+  as 196 entradas e obteve amostras diferentes de zero em 193, incluindo
+  navegação, confirmação e transição. Falta testar a saída no console.
+- `a109683` informa o formato panorâmico ao Xbox no caminho GXM e amplia
+  máscaras, faixas e efeitos de tela inteira para 960 × 544. Ícones e
+  letras mantêm escala uniforme. A projeção leva em conta a escala da câmera.
+- `611c78e` agrupa faixas de triângulos consecutivas com a mesma textura,
+  matriz e escrita de profundidade. Reduz mensagens repetidas e limita
+  a reserva GXM a 80 MiB. O trecho disponível do log B38 indicava CPU a
+  500 MHz, saída GXM a 960 × 544, reserva de 88 MiB e zero CDRAM livre
+  após inicializar. A resolução de 640 × 480 do Xbox é a superfície de
+  origem. O trecho não inclui medições de tempo de quadro em missão.
+
+Para testar o som, navegar no menu e confirmar uma opção. Em
+`ux0:data/TrueCrimeNYC/boot-b39.log`, verificar `audio_bank=196`, porta
+não negativa, crescimento de `audio_played` e `audio_buffers`, e
+`audio_error=00000000`. A mensagem `xbox_dsound_unavailable` descreve
+a API antiga. O mixer usa a saída nativa do Vita. Para isolar uma falha,
+criar `audio.disable` ao lado do XBE e reiniciar. Remover para reativar.
+
+Também fazem parte da B39 as correções abaixo.
 
 - `98b8132` evita uma espera adicional em quadros GXM que já passaram por
   uma atualização do painel. As esperas explícitas do Xbox continuam ativas.
@@ -91,18 +117,20 @@ e Start mantêm suas funções.
 
 ## Próxima medição no Vita
 
-As versões B37 e B38 usam o mesmo ID e os mesmos módulos ARM de jogo
-pré-compilados. Testes sintéticos cobrem os controles, a conversão de
-texturas, o cache e a ABI. Sem execução dessas duas versões em emulador
-ou console. Usar as versões antigas apenas como referência de desempenho.
+A B39 passou nos testes sintéticos locais, na compilação ARM e na
+verificação de integridade do VPK. O jogo não foi executado no emulador
+nem no console para esta compilação.
 
+- [ ] Conferir o som no menu e em missão, o tamanho dos elos das grades,
+  as bordas dos efeitos de tela e a proporção do HUD.
+- [ ] Medir `merged_strips`, `gpu_draws`, `gpu_dropped` e `free_cdram`.
 - [ ] Verificar menu, placa, cancelamento, primeira missão, personagem e HUD.
 - [ ] Testar cada região traseira, dois toques, soltura e repouso dos analógicos.
-- [ ] Comparar `boot-b37.log` e `boot-b38.log` na mesma cena e frequência.
+- [ ] Comparar `boot-b38.log` e `boot-b39.log` na mesma cena e frequência.
   A meta inicial de 15 FPS exige média de até 66,7 ms por quadro.
   Priorizar a etapa mais lenta. Registrar quedas e picos de memória.
 
-## Prioridades após a B38
+## Prioridades após a B39
 
 1. **Estabilidade e controles**. Medir o pico de RAM e CDRAM na entrada,
    ao trocar de área e depois de voltar ao menu. Testar continuar jogo,
@@ -119,9 +147,9 @@ ou console. Usar as versões antigas apenas como referência de desempenho.
    e alvos secundários. Validar as texturas de veículos e NPCs. Investigar
    os avisos de memória e filtro do Vita3K. Avaliar skinning em shader
    se houver ganhos medidos. Preservar a resolução nativa e proporção.
-4. **Áudio e vídeos**. Implementar vozes, música e efeitos com saída Vita,
-   respeitar sincronismo e testar conversão local dos filmes. O áudio
-   está desativado e quatro vídeos são pulados.
+4. **Áudio e vídeos**. Implementar diálogos e música WMA, demais bancos,
+   volume e posicionamento dos sons. Testar sincronismo e conversão local
+   dos quatro vídeos de abertura que ainda são pulados.
 5. **Jogabilidade**. Testar combate, missões, trânsito, interiores e
    streaming entre bairros. Validar save após cada etapa. A campanha
    completa e 30 FPS são objetivos ainda sem comprovação.
