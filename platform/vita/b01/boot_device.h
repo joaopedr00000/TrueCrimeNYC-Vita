@@ -71,7 +71,9 @@ class BootPad {
     bool opened=false;
     uint32_t packet=0;
     std::array<uint8_t,18> last{};
+#ifdef __vita__
     bool rear_=false;
+#endif
     int left_=0,top_=108,width_=1920,height_=864;
 public:
     static int16_t axis(int v){
