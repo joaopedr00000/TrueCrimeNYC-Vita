@@ -242,7 +242,7 @@ public:
     }
     uint32_t info(uint32_t h,uint32_t cls,uint8_t* out,uint32_t len,uint32_t& done){
         done=0;auto* f=file(h);if(!f)return 0xc0000008u;
-        const uint32_t need=cls==5?24:cls==14?8:cls==4?40:0;
+        const uint32_t need=cls==5?24:cls==14?8:cls==4?40:cls==34?56:0;
         if(!need)return 0xc000000du;
         if(len<need)return 0xc0000023u;
         std::memset(out,0,need);
@@ -250,6 +250,7 @@ public:
         auto w64=[&](size_t p,uint64_t v){std::memcpy(out+p,&v,8);};
         if(cls==5){w64(0,(f->size+4095)&~4095ull);w64(8,f->size);w32(16,1);out[21]=f->dir;}
         else if(cls==14)w64(0,f->pos);
+        else if(cls==34){w64(32,(f->size+4095)&~4095ull);w64(40,f->size);w32(48,f->dir?0x10:0x80);}
         else w32(32,f->dir?0x10:0x80);
         done=need;return 0;
     }
