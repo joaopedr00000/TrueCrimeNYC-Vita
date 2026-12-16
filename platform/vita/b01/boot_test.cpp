@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Synthetic test. Requires no guest executable or external data.
 #include "boot_dispatch.h"
+#include "boot_files.h"
+#include <unistd.h>
 #include "boot_present.h"
 #include "kernel/crypto.h"
 #include <cstdlib>
@@ -59,5 +61,20 @@ int main(){
     crypto::ShaInit(sha);crypto::ShaUpdate(sha,reinterpret_cast<const uint8_t*>("abc"),3);
     crypto::ShaFinal(sha,digest);
     assert(digest[0]==0xa9&&digest[19]==0x9d);
-    std::puts("B30 object lifetime, APC queue, texture, split batch and SHA tests passed");
+    // Match the sector-rounded request and short EOF of the first wave bank.
+    char temp[]="/tmp/tcnyc-XXXXXX";
+    assert(mkdtemp(temp));
+    std::string path=std::string(temp)+"/bank.bin";
+    std::vector<uint8_t> expected(2023196),output(1986560+2,0xee);
+    for(size_t i=0;i<expected.size();++i)expected[i]=uint8_t(i*37+13);
+    FILE* fp=std::fopen(path.c_str(),"wb");assert(fp);
+    assert(std::fwrite(expected.data(),1,expected.size(),fp)==expected.size());std::fclose(fp);
+    BootFiles files;files.root_from_xbe(path.c_str());
+    uint32_t h=0,done=0;bool created=false;std::string resolved;
+    assert(!files.open("D:/BANK.BIN",0,0x80000000,0x48,1,h,resolved,created));
+    assert(!files.read(h,output.data()+1,1986560,true,36864,done));
+    assert(done==1986332&&output[0]==0xee&&output[done+1]==0xee);
+    assert(!std::memcmp(output.data()+1,expected.data()+36864,done));
+    assert(files.close(h));std::remove(path.c_str());rmdir(temp);
+    std::puts("B31 streaming,  object lifetime, APC queue, texture, split batch and SHA tests passed");
 }

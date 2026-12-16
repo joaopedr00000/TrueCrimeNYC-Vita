@@ -107,6 +107,7 @@ static constexpr uint8_t glyphs[95][12]={
 };
 class BootStatus {
     SceUID uid_=-1;
+    uint64_t last_update_=0;
     uint32_t* pixels_=nullptr;
     void text(unsigned x,unsigned y,const char* s,uint32_t color,unsigned scale=3){
         for(;*s && x+8*scale<=960;++s,x+=8*scale){
@@ -120,6 +121,16 @@ class BootStatus {
         }
     }
 public:
+    void progress(const char* file,uint32_t count,uint64_t bytes,uint64_t elapsed){
+        if(!pixels_||elapsed<last_update_+250000)return;
+        last_update_=elapsed;
+        for(unsigned i=960*156;i<960*314;++i)pixels_[i]=0xff17120e;
+        char line[80];
+        std::snprintf(line,sizeof line,"%u leituras   %u MiB   %us",count,
+                      unsigned(bytes>>20),unsigned(elapsed/1000000));
+        text(48,174,line,0xffeeeeee,3);
+        text(48,234,file,0xffabcfe1,2);
+    }
     bool show(FILE* log,const char* reason,uint32_t address,bool blocked){
         if(!pixels_){
             uid_=sceKernelAllocMemBlock("tcnyc_boot_status",SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,2*1024*1024,nullptr);
@@ -131,17 +142,17 @@ public:
             pixels_=static_cast<uint32_t*>(p);
         }
         for(unsigned i=0;i<960*544;++i)pixels_[i]=0xff17120e;
-        text(48,40,"TRUE CRIME NYC  |  B30",0xfff2f2f2,4);
-        text(48,110,blocked?"BOOT BLOCKED - NOT GAMEPLAY":"INITIALIZING ORIGINAL CODE",0xff70bdf0);
+        text(48,40,"TRUE CRIME NYC  |  B31",0xfff2f2f2,4);
+        text(48,110,blocked?"FALHA AO CARREGAR":"CARREGANDO DADOS DO JOGO",0xff70bdf0);
         text(48,180,reason,0xffeeeeee,2);
         char address_line[64];std::snprintf(address_line,sizeof address_line,"GUEST ADDRESS: %08X",address);
         if(blocked)text(48,225,address_line,0xffeeeeee);
-        text(48,320,"ux0:data/TrueCrimeNYC/boot-b30.log",0xffeeeeee,2);
-        if(blocked)text(48,400,"X TO EXIT / 30 SECOND TIMEOUT",0xffeeeeee,2);
+        text(48,320,"ux0:data/TrueCrimeNYC/boot-b31.log",0xffeeeeee,2);
+        if(blocked)text(48,400,"X PARA SAIR / 30 SEGUNDOS",0xffeeeeee,2);
         SceDisplayFrameBuf fb{};fb.size=sizeof(fb);fb.base=pixels_;fb.pitch=960;
         fb.pixelformat=SCE_DISPLAY_PIXELFORMAT_A8B8G8R8;fb.width=960;fb.height=544;
         const int rc=sceDisplaySetFrameBuf(&fb,SCE_DISPLAY_SETBUF_NEXTFRAME);
-        std::fprintf(log,"[build=B30] status_screen rc=%d blocked=%u engine_frame=0\n",rc,unsigned(blocked));
+        std::fprintf(log,"[build=B31] status_screen rc=%d blocked=%u engine_frame=0\n",rc,unsigned(blocked));
         std::fflush(log);return rc>=0;
     }
     void hold(){

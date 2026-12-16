@@ -22,6 +22,9 @@ class BootFiles {
     struct File {std::vector<std::string> entries;bool listed=false;FILE* fp=nullptr;std::string path;uint64_t size=0,pos=0;bool format_handle=false,used=false,dir=false,writable=false,readable=false,append_only=false,partition=false,raw_cache=false;};
     std::array<File,64> files_{};
     std::string root_;
+    // Isolate guest destinations from the memory card driver. A large read
+    // can start at a non-sector-aligned address inside the audio arena.
+    alignas(16) std::array<uint8_t,65536> transfer_{};
     struct Link {std::string name,target;};
     std::array<Link,32> links_{};
     std::array<std::string,32> link_handles_{};
@@ -121,6 +124,12 @@ class BootFiles {
     }
     File* file(uint32_t h){if(h<handle_base||(h-handle_base)%4)return nullptr;const auto i=(h-handle_base)/4;return i<files_.size()&&files_[i].used?&files_[i]:nullptr;}
 public:
+    const char* basename_for(uint32_t h){
+        auto* f=file(h);
+        if(!f)return "?";
+        const auto name=f->path.find_last_of('/');
+        return f->path.c_str()+(name==std::string::npos?0:name+1);
+    }
     bool valid(uint32_t h){return file(h)!=nullptr;}
     bool format_handle(uint32_t h){auto* f=file(h);return f&&f->format_handle;}
     ~BootFiles(){for(auto& f:files_)if(f.fp)std::fclose(f.fp);}
@@ -208,6 +217,9 @@ auto* f=file(h);if(!f)return false;if(f->fp)std::fclose(f->fp);*f=File{};return 
         // Fully qualified guest device/drive paths do not depend on a file handle.
         const auto absolute=upper(normalize(name));
         if((absolute.size()>=2&&absolute[1]==':')||absolute.rfind("/DEVICE/",0)==0)root_handle=0;
+        // The DOS devices namespace handle is not an open file. A bare
+        // save name before the save directory is created has no drive.
+        if(root_handle==0xfffffffdu)return 0xc0000034u;
         if(root_handle){
             auto* f=file(root_handle);if(!f||!f->dir)return 0xc0000008u;
             current=f->path;rest=name;
@@ -400,7 +412,14 @@ auto* f=file(h);if(!f)return false;if(f->fp)std::fclose(f->fp);*f=File{};return 
         if(offset>0x7fffffffull)return 0xc000000du; // bounded stdio seek on ARM
         if(std::fseek(f->fp,static_cast<long>(offset),SEEK_SET))return 0xc0000185u;
         std::clearerr(f->fp);
-        if(bytes)done=static_cast<uint32_t>(std::fread(dst,1,bytes,f->fp));
+        // Preserve the original short-read and EOF semantics for XAPI.
+        while(done<bytes){
+            const uint32_t n=std::min<uint32_t>(bytes-done,transfer_.size());
+            const uint32_t got=uint32_t(std::fread(transfer_.data(),1,n,f->fp));
+            if(got)std::memcpy(dst+done,transfer_.data(),got);
+            done+=got;
+            if(got<n)break;
+        }
         f->pos=offset+done;
         if(std::ferror(f->fp))return 0xc0000185u;
         return bytes&&!done?0xc0000011u:0;

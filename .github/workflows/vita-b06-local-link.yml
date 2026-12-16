@@ -1,4 +1,4 @@
-name: B30 local Vita bridge (no game data)
+name: Local Vita bridge (no game data)
 on:
   push:
     branches: ['vita/b01-memory-probe']

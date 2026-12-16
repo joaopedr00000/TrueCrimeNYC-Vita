@@ -1,4 +1,4 @@
-name: Vita B30 regressions and ARM builds
+name: Vita regressions and ARM builds
 on:
   push:
     branches: ['vita/b01-memory-probe']

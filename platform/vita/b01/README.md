@@ -1,3 +1,5 @@
+See [B31 handheld startup](B31.md) for the latest package and log names.
+
 See [B30 build, test results and remaining limitations](B30.md) for the current Vita port. The following notes describe the original probe.
 
 # True Crime NYC — Vita B01 (experimental)

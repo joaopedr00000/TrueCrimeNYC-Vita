@@ -2,6 +2,7 @@
 #pragma once
 #include "cpu/x86_ops.h"
 #include "boot_files.h"
+#include "boot_status.h"
 #include "boot_dispatch.h"
 #include "kernel/crypto.h"
 #include <array>
@@ -32,6 +33,7 @@ class BootThreads {
         BootThreads* owner=nullptr;
         uint32_t index=0, start=0, system=0, arg=0, stack=0, tls=0;
         bool used=false, handle_open=false;
+        std::unique_ptr<uint8_t[]> guest_stack;
         std::atomic<bool> suspended{false};
         int result=0;
 #ifdef __vita__
@@ -46,7 +48,12 @@ class BootThreads {
     std::array<BootApcs,slots> apcs_{};
     std::array<uint32_t,slots> priorities_{};
     uint64_t started_=0;
-    uint32_t references_=0;
+    uint32_t references_=0,reads_=0,opens_=0;
+    uint64_t read_bytes_=0,last_flush_=0;
+    void checkpoint(bool force=false){
+        const auto now=now_us();
+        if(force||now-last_flush_>=500000){std::fflush(log_);last_flush_=now;}
+    }
     BootApcs& pending(const X86Context& ctx){return apcs_.at((ctx.fs_base-sys_base)/4096);}
     std::vector<uint8_t> backing_;
     uint8_t* base_=nullptr; FILE* log_=nullptr;
@@ -68,27 +75,16 @@ class BootThreads {
         if(alignment&(alignment-1))return 0;
         lo=std::max(lo,0x100000u);hi=std::min(hi,physical_size-1);
         if(lo>hi||uint64_t(lo)+len>uint64_t(hi)+1||len>physical_budget-physical_used_)return 0;
-        Contiguous* slot=nullptr;
-        for(auto& r:contiguous_)if(!r.size){slot=&r;break;}
-        if(!slot){
-            // Small streams can occupy many more than 128 independent pages.
-            // Each live record consumes at least one page of the same budget.
-            if(contiguous_.size()>=physical_budget/4096)return 0;
-            contiguous_.emplace_back();
-            slot=&contiguous_.back();
-        }
+        // Records stay sorted by descending physical offset. Walk the
+        // occupied ranges once, including holes left by streaming frees.
         uint32_t offset=(hi+1-len)&~(alignment-1);
-        while(offset>=lo){
-            bool conflict=false;
-            uint32_t next=offset;
-            for(auto& r:contiguous_){
-                if(!r.size||uint64_t(offset)+len<=r.offset||uint64_t(r.offset)+r.size<=offset)continue;
-                conflict=true;if(r.offset<len)return 0;
-                next=std::min(next,(r.offset-len)&~(alignment-1));
-            }
-            if(!conflict)break;
-            if(next>=offset)return 0;
-            offset=next;
+        auto where=contiguous_.begin();
+        for(;where!=contiguous_.end();++where){
+            const auto& r=*where;
+            if(uint64_t(r.offset)+r.size<=offset)break;
+            if(uint64_t(offset)+len<=r.offset)continue;
+            if(r.offset<len)return 0;
+            offset=(r.offset-len)&~(alignment-1);
         }
         if(offset<lo)return 0;
         std::unique_ptr<uint8_t[]> mem(new(std::nothrow) uint8_t[len+4095u]);
@@ -98,7 +94,16 @@ class BootThreads {
         if(!pages().map(0x80000000u+offset,p,len))return 0;
         if(!pages().map(0xf0000000u+offset,p,len)){pages().unmap(0x80000000u+offset,len);return 0;}
         std::memset(p,0,len);
-        slot->offset=offset;slot->size=len;slot->storage=std::move(mem);slot->persistent.assign(len/4096,0);physical_used_+=len;
+        Contiguous slot;slot.offset=offset;slot.size=len;slot.storage=std::move(mem);
+        try{
+            slot.persistent.assign(len/4096,0);
+            contiguous_.insert(where,std::move(slot));
+        }catch(const std::bad_alloc&){
+            pages().unmap(0x80000000u+offset,len);
+            pages().unmap(0xf0000000u+offset,len);
+            return 0;
+        }
+        physical_used_+=len;
         return 0x80000000u+offset;
     }
     static uint32_t physical_offset(uint32_t va){
@@ -110,7 +115,7 @@ class BootThreads {
         const auto off=physical_offset(va);
         for(auto& r:contiguous_)if(r.size&&r.offset==off){
             pages().unmap(0x80000000u+r.offset,r.size);pages().unmap(0xf0000000u+r.offset,r.size);
-            physical_used_-=r.size;r=Contiguous{};return true;
+            physical_used_-=r.size;contiguous_.erase(contiguous_.begin()+(&r-contiguous_.data()));return true;
         }
         return false;
     }
@@ -270,10 +275,14 @@ class BootThreads {
                 X86Context ctx{};auto* base=base_;
                 const uint32_t top=stack_base+(w.index+1)*stack_size;
                 setup(ctx,w.index,top,w.stack+w.tls+0x1000,w.tls);
-                std::fprintf(log_,"[bound=unknown] thread_start id=%x system=%08x start=%08x context=%08x\n",id(w.index),w.system,w.start,w.arg);std::fflush(log_);
+                std::fprintf(log_,"[bound=unknown] thread_start id=%x system=%08x start=%08x context=%08x\n",id(w.index),w.system,w.start,w.arg);checkpoint();
                 X86_PUSH32(w.arg);if(w.system)X86_PUSH32(w.start);X86_PUSH32(0);
                 x86_icall(ctx,base,w.system?w.system:w.start);
             }catch(const ThreadExit& e){std::fprintf(log_,"[bound=unknown] thread_exit id=%x status=%08x\n",id(w.index),e.status);}
+            catch(const std::bad_alloc&){
+                std::fprintf(log_,"[build=B31] cause=worker_memory_exhausted backing=%u\n",physical_used_);
+                checkpoint(true);w.result=2;stopping_.store(true,std::memory_order_release);
+            }
             catch(...){w.result=2;stopping_.store(true,std::memory_order_release);}
         }
         write(ethread(w.index)+4,1);
@@ -287,10 +296,10 @@ class BootThreads {
         SceIoStat stat{};
         const bool extended=sceIoGetstat("ux0:data/TrueCrimeNYC/core4.enable",&stat)>=0;
         const int mask=extended?(SCE_KERNEL_CPU_MASK_USER_ALL|SCE_KERNEL_CPU_MASK_SYSTEM):0;
-        w.native=sceKernelCreateThread("tcnyc_guest",native_entry,0x10000100,512*1024,0,mask,nullptr);
+        w.native=sceKernelCreateThread("tcnyc_guest",native_entry,0x10000100,1024*1024,0,mask,nullptr);
         if(extended){
-            std::fprintf(log_,"[build=B30] optional_core4 create=%08x\n",unsigned(w.native));
-            if(w.native<0)w.native=sceKernelCreateThread("tcnyc_guest",native_entry,0x10000100,512*1024,0,0,nullptr);
+            std::fprintf(log_,"[build=B31] optional_core4 create=%08x\n",unsigned(w.native));
+            if(w.native<0)w.native=sceKernelCreateThread("tcnyc_guest",native_entry,0x10000100,1024*1024,0,0,nullptr);
         }
         if(w.native<0)return false;
         Worker* ptr=&w;const int rc=sceKernelStartThread(w.native,sizeof(ptr),&ptr);
@@ -330,20 +339,23 @@ class BootThreads {
         return now_us()+uint64_t(std::max<int64_t>(0,interval/10-wall));
     }
 public:
+#ifdef __vita__
+    BootStatus* progress=nullptr;
+#endif
     unsigned run_apcs(X86Context& ctx){
         if(*x86_guest_span(base_,ctx.fs_base+0x24,1))return 0;
         const unsigned n=pending(ctx).drain(ctx,base_);
-        if(n){std::fprintf(log_,"[build=B30] apc_delivered count=%u owner=%08x\n",n,ctx.fs_base);std::fflush(log_);}
+        if(n&&reads_<=48){std::fprintf(log_,"[build=B31] apc_delivered count=%u owner=%08x\n",n,ctx.fs_base);checkpoint();}
         return n;
     }
     uint32_t allocate_contiguous(uint32_t n){return alloc_contiguous(n,0,0xffffffffu,4096);}
     void set_game_path(const char* path){files_.root_from_xbe(path);files_.mount_partitions();}
     bool init(uint8_t* base,FILE* log,X86Context& ctx,uint32_t initial_top,uint32_t initial_stack){
         base_=base;log_=log;auto* t=reinterpret_cast<vita_guest::PageTable*>(base);
-        constexpr uint32_t sys_bytes=slots*4096, stack_bytes=slots*stack_size;
-        backing_.resize(sys_bytes+stack_bytes+4095u);
+        constexpr uint32_t sys_bytes=slots*4096;
+        backing_.resize(sys_bytes+4095u);
         auto* p=reinterpret_cast<uint8_t*>((reinterpret_cast<uintptr_t>(backing_.data())+4095u)&~uintptr_t(4095u));
-        if(!t->map(sys_base,p,sys_bytes)||!t->map(stack_base,p+sys_bytes,stack_bytes))return false;
+        if(!t->map(sys_base,p,sys_bytes))return false;
         started_=now_us();
         setup(ctx,0,initial_top,initial_stack,0);
         objects_.add(base_,handle(0),BootObjects::thread_type,ethread(0));
@@ -384,8 +396,8 @@ public:
             uint32_t body=0;
             const auto status=pages().span(dest,4)?objects_.reference(h,type,read(ctx.fs_base+0x28),body):0xc0000005u;
             if(!status)write(dest,body);
-            if(status||++references_<=8)std::fprintf(log_,"[build=B30] object_reference handle=%08x type=%08x body=%08x status=%08x\n",h,type,body,status);
-            std::fflush(log_);ret(status,3);return true;
+            if(status||++references_<=8)std::fprintf(log_,"[build=B31] object_reference handle=%08x type=%08x body=%08x status=%08x\n",h,type,body,status);
+            checkpoint();ret(status,3);return true;
         }
         if(ord==250){
             if(!objects_.drop(ctx.ecx))return false;
@@ -432,7 +444,7 @@ public:
             const uint32_t line=a(0),out_irql=a(1);
             if(line>27){ret(0,2);return true;}
             if(out_irql)*x86_guest_span(base_,out_irql,1)=static_cast<uint8_t>(27-line);
-            std::fprintf(log_,"[build=B24] irq_vector line=%u vector=%u irql=%u\n",line,0x30u+line,27-line);std::fflush(log_);
+            std::fprintf(log_,"[build=B24] irq_vector line=%u vector=%u irql=%u\n",line,0x30u+line,27-line);checkpoint();
             ret(0x30u+line,2);return true;
         }
         if(ord==109){
@@ -446,7 +458,7 @@ public:
             *slot={object,routine,context,vector-0x30u,false};
             std::memset(mem,0,112);write(object,routine);write(object+4,context);write(object+8,slot->irq);write(object+12,irql);
             mem[17]=static_cast<uint8_t>(share);mem[18]=static_cast<uint8_t>(mode);
-            std::fprintf(log_,"[build=B24] irq_initialized object=%08x line=%u routine=%08x delivery=not_ported\n",object,slot->irq,routine);std::fflush(log_);
+            std::fprintf(log_,"[build=B24] irq_initialized object=%08x line=%u routine=%08x delivery=not_ported\n",object,slot->irq,routine);checkpoint();
             ret(0,7);return true;
         }
         if(ord==98||ord==100){
@@ -459,7 +471,7 @@ public:
                 slot->connected=true;
             }else{if(!slot->connected){ret(0,1);return true;}slot->connected=false;}
             *x86_guest_span(base_,object+16,1)=slot->connected?1:0;
-            std::fprintf(log_,"[build=B24] irq_registration line=%u connected=%u delivery=not_ported\n",slot->irq,unsigned(slot->connected));std::fflush(log_);
+            std::fprintf(log_,"[build=B24] irq_registration line=%u connected=%u delivery=not_ported\n",slot->irq,unsigned(slot->connected));checkpoint();
             ret(1,1);return true;
         }
         if(ord==255||ord==254){
@@ -474,12 +486,20 @@ public:
             Worker* w=nullptr;for(uint32_t i=1;i<slots;++i)if(!workers_[i].used){w=&workers_[i];w->index=i;break;}
             if(!w||stopping_.load()){ret(0xc0000017u,ord==255?10:5);return true;}
             w->owner=this;w->start=start;w->system=system;w->arg=arg;w->stack=stack;w->tls=tls;w->used=true;w->handle_open=h!=0;w->suspended.store(suspended);
-            if(!launch(*w)){w->used=false;ret(0xc0000017u,ord==255?10:5);return true;}
+            // Allocate a thread stack on demand, retaining the same guest VA.
+            const auto va=stack_base+w->index*stack_size;
+            w->guest_stack.reset(new(std::nothrow) uint8_t[stack_size+4095]());
+            auto* p=reinterpret_cast<uint8_t*>((reinterpret_cast<uintptr_t>(w->guest_stack.get())+4095)&~uintptr_t(4095));
+            const bool mapped=p&&pages().map(va,p,stack_size);
+            if(!mapped||!launch(*w)){
+                if(mapped)pages().unmap(va,stack_size);
+                w->guest_stack.reset();w->used=false;ret(0xc0000017u,ord==255?10:5);return true;
+            }
             objects_.add(base_,handle(w->index),BootObjects::thread_type,ethread(w->index));
             if(!h)objects_.close(handle(w->index));
             if(h)write(h,handle(w->index));
             if(out_id)write(out_id,id(w->index));
-            std::fprintf(log_,"[bound=unknown] native_thread_created ordinal=%u id=%x stack=%u tls=%u suspended=%d\n",ord,id(w->index),stack,tls,int(suspended));std::fflush(log_);
+            std::fprintf(log_,"[bound=unknown] native_thread_created ordinal=%u id=%x stack=%u tls=%u suspended=%d\n",ord,id(w->index),stack,tls,int(suspended));checkpoint();
             ret(0,ord==255?10:5);return true;
         }
         if(ord==203||ord==215){
@@ -492,7 +512,7 @@ public:
                 std::string name;if(n)name.assign(reinterpret_cast<const char*>(x86_guest_span(base_,read(str+4),n)),n);
                 uint32_t h=0;const auto status=files_.open_link(name,h);
                 if(!status)write(a(0),h);
-                std::fprintf(log_,"[bound=unknown] open_link name=%s status=%08x\n",name.c_str(),status);std::fflush(log_);
+                std::fprintf(log_,"[bound=unknown] open_link name=%s status=%08x\n",name.c_str(),status);checkpoint();
                 ret(status,2);return true;
             }
             const auto* target=files_.link_target(a(0));
@@ -516,7 +536,7 @@ public:
             std::string name,target;
             if(!str(a(0),name)||(ord==67&&!str(a(1),target)))return false;
             const uint32_t st=ord==67?files_.create_link(name,target):files_.delete_link(name);
-            std::fprintf(log_,"[bound=unknown] symbolic_link ordinal=%u name=%s target=%s status=%08x\n",ord,name.c_str(),target.c_str(),st);std::fflush(log_);
+            std::fprintf(log_,"[bound=unknown] symbolic_link ordinal=%u name=%s target=%s status=%08x\n",ord,name.c_str(),target.c_str(),st);checkpoint();
             ret(st,ord==67?2:1);return true;
         }
         if(ord==279){
@@ -566,7 +586,7 @@ public:
                     status=files_.info(handle,34,x86_guest_span(base_,a(1),56),56,count);
                     files_.close(handle);
                 }
-                std::fprintf(log_,"[build=B30] query_attributes path=%s root=%08x status=%08x\n",name.c_str(),root,status);
+                std::fprintf(log_,"[build=B31] query_attributes path=%s root=%08x status=%08x\n",name.c_str(),root,status);
                 ret(status,2);return true;
             }
             if(!status&&!objects_.add(base_,handle,BootObjects::file_type)){
@@ -574,7 +594,10 @@ public:
             }
             if(!status)write(hp,handle);
             if(iosb){write(iosb,status);write(iosb+4,status?0:(created?2:1));}
-            std::fprintf(log_,"[bound=unknown] file_open ordinal=%u path=%s resolved=%s access=%08x options=%08x status=%08x\n",ord,name.c_str(),resolved.c_str(),a(1),options,status);std::fflush(log_);
+            if(++opens_<=48||opens_%128==0||(status&&status!=0xc0000034u)){
+                std::fprintf(log_,"[build=B31] open=%u path=%s status=%08x\n",opens_,name.c_str(),status);
+                checkpoint();
+            }
             ret(status,ord==202?6:9);return true;
         }
         if(ord==207){
@@ -603,15 +626,29 @@ public:
             if(iosb)x86_guest_span(base_,iosb,8);
             uint64_t offset=0;if(off)std::memcpy(&offset,x86_guest_span(base_,off,8),8);
             uint32_t done=0;auto* buffer=n?x86_guest_span(base_,a(5),n):nullptr;
+            const bool large=ord==219&&n>=1024*1024;
+            if(ord==219){
+                ++reads_;
+#ifdef __vita__
+                if(progress)progress->progress(files_.basename_for(h),reads_,read_bytes_,now_us()-started_);
+#endif
+                if(large){
+                    std::fprintf(log_,"[build=B31] read_begin file=%s dst=%08x offset=%u bytes=%u elapsed_ms=%u\n",
+                                 files_.basename_for(h),a(5),unsigned(offset),n,unsigned((now_us()-started_)/1000));
+                    checkpoint(true);
+                }
+            }
             const auto status=ord==236?files_.write_file(a(0),buffer,n,off!=0,offset,done):files_.read(a(0),buffer,n,off!=0,offset,done);
+            if(ord==219)read_bytes_+=done;
             if(iosb){write(iosb,status);write(iosb+4,done);}
             write(f->body+4,1);
             if(ev)write(ev->body+4,1);
             if(apc&&!status){
                 pending(ctx).queue(apc,context,iosb);
-                std::fprintf(log_,"[build=B30] io_apc_queued bytes=%u routine=%08x context=%08x owner=%08x\n",done,apc,context,ctx.fs_base);
+                if(reads_<=48)std::fprintf(log_,"[build=B31] io_apc_queued bytes=%u routine=%08x context=%08x owner=%08x\n",done,apc,context,ctx.fs_base);
             }
-            std::fprintf(log_,"[bound=unknown] file_%s bytes=%u done=%u status=%08x\n",ord==236?"write":"read",n,done,status);std::fflush(log_);
+            if(large||status||ord==236||reads_<=48||reads_%64==0)std::fprintf(log_,"[bound=unknown] file_%s bytes=%u done=%u status=%08x\n",ord==236?"write":"read",n,done,status);
+            checkpoint(large||status);
             ret(status,8);return true;
         }
         if(ord==200&&a(5)==0x90020u&&files_.format_handle(a(0))&&!a(1)&&!a(2)){
@@ -628,7 +665,7 @@ public:
             uint32_t done=0;
             const auto status=files_.device_control(a(0),code,len?x86_guest_span(base_,a(8),len):nullptr,len,done);
             if(iosb){write(iosb,status);write(iosb+4,done);}
-            std::fprintf(log_,"[bound=unknown] device_control code=%08x bytes=%u status=%08x\n",code,done,status);std::fflush(log_);
+            std::fprintf(log_,"[bound=unknown] device_control code=%08x bytes=%u status=%08x\n",code,done,status);checkpoint();
             ret(status,10);return true;
         }
         if(ord==198||ord==226){
@@ -640,34 +677,35 @@ public:
                 else {uint64_t pos=0;std::memcpy(&pos,x86_guest_span(base_,a(2),8),8);status=files_.set_position(a(0),pos);}
             }
             if(iosb){write(iosb,status);write(iosb+4,0);}
-            std::fprintf(log_,"[bound=unknown] file_control ordinal=%u status=%08x\n",ord,status);std::fflush(log_);
+            std::fprintf(log_,"[bound=unknown] file_control ordinal=%u status=%08x\n",ord,status);checkpoint();
             ret(status,ord==198?2:5);return true;
         }
         if(ord==218){
             const auto iosb=a(1),len=a(3),cls=a(4);if(iosb)x86_guest_span(base_,iosb,8);
             uint32_t done=0;const auto status=files_.volume(a(0),cls,len?x86_guest_span(base_,a(2),len):nullptr,len,done);
             if(iosb){write(iosb,status);write(iosb+4,done);}
-            std::fprintf(log_,"[bound=unknown] volume_query class=%u bytes=%u status=%08x\n",cls,done,status);std::fflush(log_);
+            std::fprintf(log_,"[bound=unknown] volume_query class=%u bytes=%u status=%08x\n",cls,done,status);checkpoint();
             ret(status,5);return true;
         }
         if(ord==211){
             const auto iosb=a(1),len=a(3);if(iosb)x86_guest_span(base_,iosb,8);
             uint32_t done=0;const auto status=files_.info(a(0),a(4),len?x86_guest_span(base_,a(2),len):nullptr,len,done);
             if(iosb){write(iosb,status);write(iosb+4,done);}
-            std::fprintf(log_,"[bound=unknown] file_info class=%u bytes=%u status=%08x\n",a(4),done,status);std::fflush(log_);ret(status,5);return true;
+            if(status)std::fprintf(log_,"[bound=unknown] file_info class=%u bytes=%u status=%08x\n",a(4),done,status);
+            ret(status,5);return true;
         }
         if(ord==184||ord==199){
             const uint32_t bp=a(0),sp=a(ord==184?2:1),flags=a(ord==184?3:2);
             uint32_t va=read(bp),len=read(sp);
             const uint32_t status=ord==184?allocate_virtual(va,len,flags,a(4)):free_virtual(va,len,flags);
             if(!status){write(bp,va);write(sp,len);}
-            std::fprintf(log_,"[bound=unknown] virtual_memory ordinal=%u va=%08x bytes=%u flags=%x status=%08x backing=%u\n",ord,va,len,flags,status,allocated_bytes_);std::fflush(log_);
+            std::fprintf(log_,"[bound=unknown] virtual_memory ordinal=%u va=%08x bytes=%u flags=%x status=%08x backing=%u\n",ord,va,len,flags,status,allocated_bytes_);checkpoint();
             ret(status,ord==184?5:3);return true;
         }
         if(ord==165||ord==166){
             const uint32_t n=a(0);
             const uint32_t va=alloc_contiguous(n,ord==165?0:a(1),ord==165?0xffffffffu:a(2),ord==165?4096:a(3));
-            std::fprintf(log_,"[bound=unknown] contiguous_alloc bytes=%u va=%08x backing=%u\n",n,va,physical_used_);std::fflush(log_);
+            std::fprintf(log_,"[bound=unknown] contiguous_alloc bytes=%u va=%08x backing=%u\n",n,va,physical_used_);checkpoint();
             ret(va,ord==165?1:5);return true;
         }
         if(ord==178){
@@ -680,7 +718,7 @@ public:
                 for(uint32_t i=first;i<=last;++i)r.persistent[i]=persist?1:0;
                 // Preserve the per-page intent for a future quick-reboot
                 // implementation. The current runtime has no reboot handler.
-                std::fprintf(log_,"[bound=unknown] persist_memory va=%08x bytes=%u persist=%u reboot=not_ported\n",va,len,unsigned(persist));std::fflush(log_);
+                std::fprintf(log_,"[bound=unknown] persist_memory va=%08x bytes=%u persist=%u reboot=not_ported\n",va,len,unsigned(persist));checkpoint();
                 ret(0,3);return true;
             }
             return false;
@@ -745,7 +783,7 @@ public:
         if(ord==301){
             const uint32_t status=a(0);
             const auto dos=dos_error(status);
-            std::fprintf(log_,"[bound=unknown] ntstatus=%08x dos_error=%u\n",status,dos);std::fflush(log_);
+            std::fprintf(log_,"[bound=unknown] ntstatus=%08x dos_error=%u\n",status,dos);checkpoint();
             ret(dos,1);return true;
         }
         if(ord==107){
@@ -753,7 +791,7 @@ public:
             auto* p=x86_guest_span(base_,d,0x1c);
             std::memset(p,0,0x1c);p[0]=19;
             write(d+0xc,routine);write(d+0x10,context);
-            std::fprintf(log_,"[bound=unknown] dpc_initialized addr=%08x routine=%08x context=%08x\n",d,routine,context);std::fflush(log_);
+            std::fprintf(log_,"[bound=unknown] dpc_initialized addr=%08x routine=%08x context=%08x\n",d,routine,context);checkpoint();
             ret(0,3);return true;
         }
         if(ord==149||ord==150||ord==97){
@@ -780,7 +818,7 @@ public:
             if(dpc){auto* d=x86_guest_span(base_,dpc,0x1c);if(d[0]!=19)return false;}
             const bool was=t->armed;t->armed=true;t->due_us=now+delta;t->period_ms=period;t->dpc=dpc;
             p[3]=1;write(address+4,0);write(address+0x20,dpc);write(address+0x24,period);
-            std::fprintf(log_,"[bound=unknown] timer_armed addr=%08x delay_us=%llu period_ms=%u dpc=%08x\n",address,static_cast<unsigned long long>(delta),period,dpc);std::fflush(log_);
+            std::fprintf(log_,"[bound=unknown] timer_armed addr=%08x delay_us=%llu period_ms=%u dpc=%08x\n",address,static_cast<unsigned long long>(delta),period,dpc);checkpoint();
             ret(was?1:0,ord==150?5:4);return true;
         }
         if(ord==113){
@@ -790,7 +828,7 @@ public:
             if(auto* old=timer(t,false)){old->armed=false;old->address=0;}
             std::memset(p,0,0x28);p[0]=uint8_t(8+kind);p[2]=10;
             write(t+8,t+8);write(t+12,t+8);
-            std::fprintf(log_,"[bound=unknown] timer_initialized addr=%08x kind=%u\n",t,kind);std::fflush(log_);
+            std::fprintf(log_,"[bound=unknown] timer_initialized addr=%08x kind=%u\n",t,kind);checkpoint();
             ret(0,2);return true;
         }
         if(ord==108||ord==112){
@@ -819,7 +857,7 @@ public:
                 if(len<data.size()||!value){ret(0xc0000023u,5);return true;}
                 auto* p=x86_guest_span(base_,value,data.size());
                 std::memcpy(p,data.data(),data.size());
-                std::fprintf(log_,"[bound=unknown] guest_setting index=ff bytes=%u profile=virtual_utc\n",unsigned(data.size()));std::fflush(log_);
+                std::fprintf(log_,"[bound=unknown] guest_setting index=ff bytes=%u profile=virtual_utc\n",unsigned(data.size()));checkpoint();
                 ret(0,5);return true;
             }
             uint32_t v=0;
@@ -830,13 +868,13 @@ public:
                 case 8:case 9:break; // standard video, stereo, automatic DST
                 case 0x12:case 0x104:v=1;break;
                 case 0x103:v=0x00400100;break;
-                default:std::fprintf(log_,"[bound=unknown] guest_setting_unimplemented index=%x bytes=%u\n",index,len);std::fflush(log_);return false; // unknown EEPROM contents
+                default:std::fprintf(log_,"[bound=unknown] guest_setting_unimplemented index=%x bytes=%u\n",index,len);checkpoint();return false; // unknown EEPROM contents
             }
             if(result)write(result,4);
             if(len<4||!value){ret(0xc0000023u,5);return true;}
             if(type)write(type,4);
             write(value,v);
-            std::fprintf(log_,"[bound=unknown] guest_setting index=%x value=%x\n",index,v);std::fflush(log_);
+            std::fprintf(log_,"[bound=unknown] guest_setting index=%x value=%x\n",index,v);checkpoint();
             ret(0,5);return true;
         }
         if(ord==47){
@@ -865,7 +903,7 @@ public:
                 while(cur!=shutdown_head&&static_cast<int32_t>(read(cur-4))>=priority){prev=cur;cur=read(cur);}
                 write(node,cur);write(node+4,prev);write(prev,node);write(cur+4,node);
             }
-            std::fprintf(log_,"[bound=unknown] shutdown_notification registration=%08x add=%d\n",reg,int(add));std::fflush(log_);
+            std::fprintf(log_,"[bound=unknown] shutdown_notification registration=%08x add=%d\n",reg,int(add));checkpoint();
             // Registration is real; actual dispatch on guest firmware shutdown
             // requires the separate lifecycle service, which is not ported yet.
             ret(0,2);return true;
