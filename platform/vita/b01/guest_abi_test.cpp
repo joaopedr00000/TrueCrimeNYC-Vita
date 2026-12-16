@@ -8,6 +8,14 @@
 static unsigned checks=0;
 #define C(x) do{++checks;if(!(x)){std::fprintf(stderr,"FAIL %d %s\n",__LINE__,#x);return 1;}}while(0)
 extern "C" [[noreturn]] void tcnyc_guest_fault(uint32_t,size_t){std::abort();}
+uint8_t* x86_guest_span(uint8_t* base,uint32_t addr,size_t bytes) {
+    auto* t=reinterpret_cast<vita_guest::PageTable*>(base);
+    if(t){
+        if(auto* p=t->span(addr,bytes))return p;
+        if(auto* p=t->pbus_span(addr,bytes))return p;
+    }
+    tcnyc_guest_fault(addr,bytes);
+}
 int main(){
     std::vector<uint8_t*> pages(vita_guest::PageTable::page_count,nullptr);
     vita_guest::PageTable m{pages.data()};
@@ -56,5 +64,13 @@ int main(){
     C(tcnyc::vita::linear_rgba(src,4,dst,16,2,2,2,8,false));C(dst[0]==0xff332211u&&dst[1]==0x80665544u&&dst[8]==0x00563412u&&dst[2]==0);
     C(tcnyc::vita::linear_rgba(src,4,dst,16,2,2,2,8,true));C(dst[8]==0xff563412u);
     C(!tcnyc::vita::linear_rgba(src,3,dst,16,2,2,2,8,false));
-    std::printf("B24 generated-memory ABI: %u checks passed\n",checks);
+    X86_MEM32(0xfd000200u)=0xffffffffu; C(X86_MEM32(0xfd000200u)==0xffffffffu);
+    C(X86_MEM32(0xfd000000u)==0x02a000a2u);
+    C(X86_MEM32(0xfd680504u)==0x00000c01u); C(X86_MEM8(0xfd680505u)==12u);
+    X86_MEM8(0xfd680505u)=13; C(X86_MEM32(0xfd680504u)==0x00000d01u);
+    C(!m.pbus_span(0xfd680507u,2));C(!m.pbus_span(0xfd001218u,4));
+    X86_MEM32(0xfd009200u)=3;X86_MEM32(0xfd009210u)=2;
+    C(X86_MEM32(0xfd009200u)==3u&&X86_MEM32(0xfd009210u)==2u);
+    C(X86_MEM32(0xfd100200u)==3u);X86_MEM32(0xfd100204u)=7;C(X86_MEM32(0xfd100204u)==7u);
+    std::printf("B25 generated-memory ABI: %u checks passed\n",checks);
 }

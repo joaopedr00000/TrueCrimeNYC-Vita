@@ -26,7 +26,7 @@ if(TCNYC_HOST_ENTRY)
   target_link_libraries(tcnyc_entry_checkpoint PRIVATE Threads::Threads)
 else()
   include("$ENV{VITASDK}/share/vita.cmake")
-  target_link_libraries(tcnyc_entry_checkpoint PRIVATE SceIofilemgr_stub SceKernelThreadMgr_stub SceAppMgr_stub SceDisplay_stub SceSysmem_stub SceGxm_stub m)
+  target_link_libraries(tcnyc_entry_checkpoint PRIVATE SceIofilemgr_stub SceKernelThreadMgr_stub SceAppMgr_stub SceDisplay_stub SceSysmem_stub SceGxm_stub SceCtrl_stub m)
   vita_create_self(entry-checkpoint.self tcnyc_entry_checkpoint)
   # Intentionally no VPK packaging: this is a boot checkpoint, not gameplay.
 endif()
