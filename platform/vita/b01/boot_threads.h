@@ -139,6 +139,26 @@ public:
             std::fprintf(log_,"[bound=unknown] native_thread_created ordinal=%u id=%x stack=%u tls=%u suspended=%d\n",ord,id(w->index),stack,tls,int(suspended));std::fflush(log_);
             ret(0,ord==255?10:5);return true;
         }
+        if(ord==301){
+            const uint32_t status=a(0);
+            uint32_t dos=0;
+            switch(status){
+                case 0:break;case 0x103:dos=997;break;case 0x102:dos=1460;break;
+                case 0xc000000f:case 0xc0000034:dos=2;break;
+                case 0xc000003a:dos=3;break;
+                case 0xc0000022:case 0xc0000121:case 0xc00000ba:dos=5;break;
+                case 0xc0000008:dos=6;break;case 0xc0000017:dos=8;break;
+                case 0x80000006:dos=18;break;case 0xc0000011:dos=38;break;
+                case 0xc00000bb:dos=50;break;case 0xc000000d:dos=87;break;
+                case 0xc0000002:dos=120;break;case 0xc0000023:dos=122;break;
+                case 0xc0000033:dos=123;break;case 0xc0000035:dos=183;break;
+                case 0xc0000103:dos=267;break;case 0xc000007f:dos=112;break;
+                case 0xc000009d:dos=1167;break;
+                default:dos=(status&0xc0000000u)?317:0;break;
+            }
+            std::fprintf(log_,"[bound=unknown] ntstatus=%08x dos_error=%u\n",status,dos);std::fflush(log_);
+            ret(dos,1);return true;
+        }
         if(ord==107){
             const uint32_t d=a(0), routine=a(1), context=a(2);
             auto* p=x86_guest_span(base_,d,0x1c);
