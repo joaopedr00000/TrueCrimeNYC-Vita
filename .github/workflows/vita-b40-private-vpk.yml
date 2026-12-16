@@ -1,0 +1,115 @@
+name: True Crime Vita B40 - private VPK
+on:
+  workflow_dispatch:
+  push:
+    branches: ['main']
+    paths: ['.github/workflows/vita-b40-private-vpk.yml']
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Checkout reviewed B40
+        uses: actions/checkout@v4
+        with:
+          ref: d303b6b479f60e94f1e754e04ba3581887bb43eb
+          persist-credentials: false
+      - name: Checkout pinned native GXM dependency
+        uses: actions/checkout@v4
+        with:
+          repository: xerpi/libvita2d
+          ref: a8f15ab09d5233f0a4e4ad0e8f6ade0da888cbed
+          path: .ci-vita2d
+          persist-credentials: false
+      - name: Prepare private input
+        env:
+          XBE_URL: ${{ secrets.TCNYC_XBE_URL }}
+          OUTPUT_KEY: ${{ secrets.TCNYC_OUTPUT_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          if [[ -z "$XBE_URL" || -z "$OUTPUT_KEY" || ${#OUTPUT_KEY} -lt 24 ]]; then
+            echo "::error::Set TCNYC_XBE_URL and a strong TCNYC_OUTPUT_KEY in Actions secrets."
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/tcnyc-private"
+          curl --proto '=https' --proto-redir '=https' --fail --silent --location --max-time 120 "$XBE_URL" -o "$RUNNER_TEMP/tcnyc-private/default.xbe" || { echo "::error::Private XBE download failed."; exit 1; }
+          cd "$RUNNER_TEMP/tcnyc-private"
+          printf '%s\n' '4c3349bfcf2ec3495ea3e1eedc446f9fbc412ba7a2a6844024db7f232e93e5fd  default.xbe' | sha256sum -c -
+      - name: Build host recompiler
+        run: |
+          cmake -S platform/vita/b01/host_codegen -B "$RUNNER_TEMP/tcnyc-tools" -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$RUNNER_TEMP/tcnyc-tools" --parallel 2
+      - name: Recompile private Xbox input
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/tcnyc-private"
+          tools="$RUNNER_TEMP/tcnyc-tools"
+          if ! (
+            python3 platform/vita/b01/host_codegen/generate.py "$work/default.xbe" --recompiler "$tools/xbe_recomp" --grid-patch "$tools/grid_patch" --output "$work/generated"
+            python3 platform/vita/b01/adapt_guest.py "$work/generated" "$work/adapted"
+          ) > "$work/codegen.log" 2>&1; then
+            echo "::error::Private code generation failed. See encrypted diagnostic artifact."
+            exit 1
+          fi
+      - name: Compile ARM and package B40 with GXM
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/tcnyc-private"
+          if ! docker run --rm -v "$PWD:/workspace" -v "$work:/private" -w /workspace vitasdk/vitasdk:2026.08 bash -ec '
+            set -euo pipefail
+            cd /workspace/.ci-vita2d/libvita2d
+            make source/vita2d.o source/vita2d_texture.o source/utils.o source/vita2d_draw.o CFLAGS="-O3 -Iinclude -ffunction-sections"
+            arm-vita-eabi-ar rcs libvita2d.a shader/compiled/*.o source/vita2d.o source/vita2d_texture.o source/utils.o source/vita2d_draw.o
+            cp libvita2d.a "$VITASDK/arm-vita-eabi/lib/"
+            cp include/vita2d.h "$VITASDK/arm-vita-eabi/include/"
+            cd /workspace
+            cmake -S platform/vita/b01/game -B /private/vita -DTCNYC_GENERATED_DIR=/private/adapted -DTCNYC_GUEST_OPT=-O2 -DTCNYC_USE_GXM=ON -DTCNYC_USE_VITAGL=OFF -DCMAKE_BUILD_TYPE=Release
+            cmake --build /private/vita --parallel 2
+          ' > "$work/build.log" 2>&1; then
+            echo "::error::ARM build failed. See encrypted diagnostic artifact."
+            exit 1
+          fi
+          python3 - "$work/vita/TCNYC-B40.vpk" <<'PY'
+          import sys, zipfile
+          with zipfile.ZipFile(sys.argv[1]) as z:
+              assert z.testzip() is None
+              assert {'eboot.bin', 'sce_sys/param.sfo'} <= set(z.namelist())
+              assert z.getinfo('eboot.bin').file_size > 0
+          print("B40 VPK integrity verified; gameplay not tested.")
+          PY
+      - name: Encrypt verified VPK and diagnostics
+        if: always()
+        env:
+          OUTPUT_KEY: ${{ secrets.TCNYC_OUTPUT_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$RUNNER_TEMP/tcnyc-private"
+          if [[ -z "$OUTPUT_KEY" || ${#OUTPUT_KEY} -lt 24 || ! -d "$work" ]]; then exit 0; fi
+          mkdir -p "$RUNNER_TEMP/tcnyc-export"
+          for f in codegen.log build.log; do
+            if [[ -s "$work/$f" ]]; then
+              printf '%s\n' "$OUTPUT_KEY" | gpg --batch --yes --pinentry-mode loopback --passphrase-fd 0 --cipher-algo AES256 --symmetric --output "$RUNNER_TEMP/tcnyc-export/$f.gpg" "$work/$f"
+            fi
+          done
+          if [[ "${{ job.status }}" == "success" && -s "$work/vita/TCNYC-B40.vpk" ]]; then
+            printf '%s\n' "$OUTPUT_KEY" | gpg --batch --yes --pinentry-mode loopback --passphrase-fd 0 --cipher-algo AES256 --symmetric --output "$RUNNER_TEMP/tcnyc-export/TCNYC-B40.vpk.gpg" "$work/vita/TCNYC-B40.vpk"
+          fi
+      - name: Upload encrypted files only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: TCNYC-B40-private
+          path: ${{ runner.temp }}/tcnyc-export/*.gpg
+          if-no-files-found: ignore
+          retention-days: 1
+      - name: Clean private work directory
+        if: always()
+        run: sudo rm -rf -- "$RUNNER_TEMP/tcnyc-private" "$RUNNER_TEMP/tcnyc-export"
