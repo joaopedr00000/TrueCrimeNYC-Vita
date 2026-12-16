@@ -2,7 +2,7 @@ name: Vita regressions and ARM builds
 on:
   push:
     branches: ['vita/b01-memory-probe']
-    paths: ['platform/vita/b01/**', 'sdk/runtime/cpu/**', 'sdk/runtime/kernel/crypto.*', '.github/workflows/vita-b01.yml']
+    paths: ['.github/workflows/install-vitasdk.sh', 'platform/vita/b01/**', 'sdk/runtime/cpu/**', 'sdk/runtime/kernel/crypto.*', '.github/workflows/vita-b01.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -29,9 +29,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Install VitaSDK 2026.08
+        run: bash .github/workflows/install-vitasdk.sh
       - name: Compile and link platform probe
         run: |
-          docker run --rm -v "$PWD:/workspace" -w /workspace vitasdk/vitasdk:2026.08 bash -ec 'arm-vita-eabi-g++ --version; cmake -S platform/vita/b01 -B /tmp/b01 -DCMAKE_BUILD_TYPE=Release; cmake --build /tmp/b01 --parallel 2; test -s /tmp/b01/b01-probe.self; cmake -S platform/vita/b01 -B /tmp/b02-lto -DCMAKE_BUILD_TYPE=Release -DTCNYC_PROBE_LTO=ON; cmake --build /tmp/b02-lto --parallel 2; test -s /tmp/b02-lto/b01-probe.self'
+          bash -ec 'arm-vita-eabi-g++ --version; cmake -S platform/vita/b01 -B /tmp/b01 -DCMAKE_BUILD_TYPE=Release; cmake --build /tmp/b01 --parallel 2; test -s /tmp/b01/b01-probe.self; cmake -S platform/vita/b01 -B /tmp/b02-lto -DCMAKE_BUILD_TYPE=Release -DTCNYC_PROBE_LTO=ON; cmake --build /tmp/b02-lto --parallel 2; test -s /tmp/b02-lto/b01-probe.self'
   host-codegen:
     runs-on: ubuntu-latest
     steps:
@@ -61,16 +63,18 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Install VitaSDK 2026.08
+        run: bash .github/workflows/install-vitasdk.sh
       - name: Compile guest ABI tests for ARMv7 and package headers (no game data)
         run: |
           mkdir -p /tmp/nyc-abi
-          docker run --rm -v "$PWD:/workspace" -v /tmp/nyc-abi:/output -w /workspace vitasdk/vitasdk:2026.08 bash -ec 'arm-vita-eabi-g++ -std=c++17 -O2 -Wall -Wextra -Werror -DTCNYC_VITA_SEGMENTED -Isdk/runtime -c platform/vita/b01/guest_abi_test.cpp -o /output/guest_abi_test.o'
+          bash -ec 'arm-vita-eabi-g++ -std=c++17 -O2 -Wall -Wextra -Werror -DTCNYC_VITA_SEGMENTED -Isdk/runtime -c platform/vita/b01/guest_abi_test.cpp -o /tmp/nyc-abi/guest_abi_test.o'
           cp -r sdk/runtime/cpu sdk/runtime/xbe /tmp/nyc-abi/
           mkdir -p /tmp/nyc-abi/kernel
           cp sdk/runtime/kernel/crypto.{h,cpp} /tmp/nyc-abi/kernel/
           cp platform/vita/b01/{adapt_guest.py,boot_guest.cpp,boot_*.h} /tmp/nyc-abi/
           clang++ -std=c++17 -DTCNYC_VITA_SEGMENTED -Isdk/runtime -Wall -Wextra -Werror -c platform/vita/b01/boot_guest.cpp -o /tmp/nyc-abi/boot_guest_host.o
-          docker run --rm -v "$PWD:/workspace" -v /tmp/nyc-abi:/output -w /workspace vitasdk/vitasdk:2026.08 bash -ec 'arm-vita-eabi-g++ -std=c++17 -O1 -Wall -Wextra -Werror -DTCNYC_VITA_SEGMENTED -Isdk/runtime -c platform/vita/b01/boot_guest.cpp -o /output/boot_guest_arm.o'
+          bash -ec 'arm-vita-eabi-g++ -std=c++17 -O1 -Wall -Wextra -Werror -DTCNYC_VITA_SEGMENTED -Isdk/runtime -c platform/vita/b01/boot_guest.cpp -o /tmp/nyc-abi/boot_guest_arm.o'
           (cd /tmp/nyc-abi && tar -czf /tmp/nyc-abi.tar.gz cpu xbe kernel adapt_guest.py boot_guest.cpp boot_*.h)
       - uses: actions/upload-artifact@v4
         with:

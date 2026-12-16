@@ -2,7 +2,7 @@ name: Local Vita bridge (no game data)
 on:
   push:
     branches: ['vita/b01-memory-probe']
-    paths: ['.github/workflows/vita-b06-local-link.yml', 'platform/vita/b01/boot_*', 'sdk/runtime/cpu/**', 'sdk/runtime/kernel/crypto.*']
+    paths: ['.github/workflows/install-vitasdk.sh', '.github/workflows/vita-b06-local-link.yml', 'platform/vita/b01/boot_*', 'sdk/runtime/cpu/**', 'sdk/runtime/kernel/crypto.*']
   workflow_dispatch:
 permissions:
   contents: read
@@ -18,16 +18,18 @@ jobs:
           ref: a8f15ab09d5233f0a4e4ad0e8f6ade0da888cbed
           path: .ci-vita2d
           persist-credentials: false
+      - name: Install VitaSDK 2026.08
+        run: bash .github/workflows/install-vitasdk.sh
       - name: Build native bridge for private local linking
         run: |
           mkdir -p /tmp/nyc-link-kit
-          docker run --rm -v "$PWD:/workspace" -v /tmp/nyc-link-kit:/output -w /workspace vitasdk/vitasdk:2026.08 bash -ec '
+          bash -ec '
             set -x
             arm-vita-eabi-g++ -std=c++17 -O3 -Wall -Wextra -Werror -DTCNYC_USE_GXM -I.ci-vita2d/libvita2d/include -DTCNYC_VITA_SEGMENTED -Isdk/runtime -c platform/vita/b01/boot_guest.cpp -o /tmp/gxm.o
             arm-vita-eabi-g++ -std=c++17 -O1 -Wall -Wextra -Werror -DTCNYC_VITA_SEGMENTED -Isdk/runtime -c platform/vita/b01/boot_guest.cpp -o /tmp/bridge.o
             arm-vita-eabi-g++ -std=c++17 -O2 -Isdk/runtime -c sdk/runtime/kernel/crypto.cpp -o /tmp/crypto.o
-            arm-vita-eabi-ld -r /tmp/gxm.o /tmp/crypto.o -o /output/boot_guest_gxm_arm.o
-            arm-vita-eabi-ld -r /tmp/bridge.o /tmp/crypto.o -o /output/boot_guest_arm.o
+            arm-vita-eabi-ld -r /tmp/gxm.o /tmp/crypto.o -o /tmp/nyc-link-kit/boot_guest_gxm_arm.o
+            arm-vita-eabi-ld -r /tmp/bridge.o /tmp/crypto.o -o /tmp/nyc-link-kit/boot_guest_arm.o
           '
       - name: Compile host bridge for local original-entry replay
         run: |
