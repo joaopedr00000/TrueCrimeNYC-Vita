@@ -175,9 +175,6 @@ class BootPresenter {
         switch(m){
         case 0x1720:case 0x172c:case 0x1730:case 0x176c:case 0x1770:case 0x1760:case 0x1ea4:scene_.state(m,val);break;
         case 0x1810:
-#ifdef TCNYC_USE_GXM
-            if(front_end&&native().stable())break;
-#endif
             if(!reuse_&&target_==back_&&primitive_==6&&enabled_){
                 // Do not replace additive lighting with its black RGB background.
                 if(blending_&&blend_dst_==1){scene_.reset_strip();break;}

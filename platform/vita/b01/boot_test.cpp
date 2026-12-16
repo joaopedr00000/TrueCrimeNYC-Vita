@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Synthetic test. Requires no guest executable or external data.
 #include "boot_dispatch.h"
-#include "boot_skyline.h"
 #include "boot_files.h"
 #include <unistd.h>
 #include "boot_present.h"
@@ -139,9 +138,6 @@ int main(){
     assert(!std::memcmp(output.data(),expected.data()+4096,done));
     files.release_cache();
     assert(!files.cached_bytes());
-    std::vector<uint32_t> plate(960*544+2,0);
-    MenuSkyline::paint(plate.data()+1);
-    assert(!plate.front()&&!plate.back()&&plate[1]!=plate[960*380]);
     assert(files.close(h));std::remove(path.c_str());rmdir(temp);
     std::puts("B34 scene cache, streaming, object lifetime, APC queue, texture, split batch and SHA tests passed");
 }

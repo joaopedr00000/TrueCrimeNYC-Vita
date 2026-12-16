@@ -345,14 +345,9 @@ bool flush_commands(uint8_t* base){
 // its UI every frame. Never skip a partially consumed frame or a mission.
 X86_EXTERN_FUNC(__imp__sub_0014B390);
 X86_FUNC(sub_0014B390) {
-    if(!frame_bytes&&threads&&!threads->mission_started&&X86_MEM32(ctx.esp)==0xa76c2){
-#ifdef TCNYC_USE_GXM
-        // Keep periodic guest housekeeping, never skip a mission or UI.
-        if(presenter.native().stable()&&(X86_MEM32(gpu.device+0x2478)&7u)){
-            done(ctx,0,3);return;
-        }
-#endif
-        if(presenter.reuse_background()){done(ctx,0,3);return;}
+    if(!frame_bytes&&threads&&!threads->mission_started&&X86_MEM32(ctx.esp)==0xa76c2&&
+       presenter.reuse_background()){
+        done(ctx,0,3);return;
     }
     const auto start=Clock::now();
     const auto previous_draw=stats.draw;
@@ -451,8 +446,7 @@ int main(int argc,char** argv){
     if(sceKernelGetFreeMemorySize(&info)>=0)
         std::fprintf(out,"[build=B34] free_user=%d free_cdram=%d\n",info.size_user,info.size_cdram);
 #ifdef TCNYC_USE_GXM
-    const bool native=!enabled("ux0:data/TrueCrimeNYC/cpu.enable")&&presenter.native().start(enabled("ux0:data/TrueCrimeNYC/city-menu.enable"));
-    std::fprintf(out,"[build=B34] menu=%s\n",presenter.native().stable()?"skyline":"city");
+    const bool native=!enabled("ux0:data/TrueCrimeNYC/cpu.enable")&&presenter.native().start();
     sceKernelGetFreeMemorySize(&info);
     std::fprintf(out,"[build=B34] renderer=%s free_cdram=%d free_user=%d arena_capacity=%u\n",
         native?"gxm_960x544":"cpu_fallback",info.size_cdram,info.size_user,presenter.native().capacity());

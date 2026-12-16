@@ -2,7 +2,6 @@
 #pragma once
 #ifdef TCNYC_USE_GXM
 #include <vita2d.h>
-#include "boot_skyline.h"
 #include <algorithm>
 #include <array>
 #include <cstring>
@@ -35,7 +34,6 @@ class NativeScene {
         SceGxmTexture image;
     };
     vita2d_texture* city_=nullptr;
-    vita2d_texture* plate_=nullptr;
     bool cached_=false,world_=false;
     bool drawing_=false,record_=false;
     static unsigned spread(unsigned x){
@@ -160,8 +158,7 @@ public:
     unsigned capacity()const{return active()?geometry+ui+textures:0;}
     unsigned used()const{return vb_+linear_+resident_;}
     bool active()const{return ctx_!=nullptr;}
-    bool stable()const{return plate_!=nullptr;}
-    bool start(bool animated){
+    bool start(){
         // Leave room for libvita2d color/depth surfaces, status screen
         // and system allocations. Retry smaller arenas if CDRAM is fragmented.
         SceKernelFreeMemorySizeInfo info{};info.size=sizeof info;
@@ -180,11 +177,7 @@ public:
             sceKernelFreeMemBlock(block);return false;
         }
         arena_=static_cast<uint8_t*>(p);ctx_=vita2d_get_context();
-        if(!animated){
-            plate_=vita2d_create_empty_texture_format(960,544,SCE_GXM_TEXTURE_FORMAT_A8R8G8B8);
-            if(plate_)MenuSkyline::paint(static_cast<uint32_t*>(vita2d_texture_get_datap(plate_)));
-        }
-        if(!plate_)city_=vita2d_create_empty_texture_rendertarget(960,544,SCE_GXM_TEXTURE_FORMAT_A8B8G8R8);
+        city_=vita2d_create_empty_texture_rendertarget(960,544,SCE_GXM_TEXTURE_FORMAT_A8B8G8R8);
         vita2d_set_vblank_wait(0);vita2d_set_clear_color(0xff000000);
         return true;
     }
@@ -207,9 +200,7 @@ public:
         drawing_=true;
         depth(SCE_GXM_DEPTH_FUNC_ALWAYS,SCE_GXM_DEPTH_WRITE_ENABLED);
         vita2d_clear_screen();
-        if(record&&plate_){
-            screen();vita2d_draw_texture(plate_,0,0);++calls;
-        }else if(reuse&&cached_)background();
+        if(reuse&&cached_)background();
     }
     template<class Texture,class PointAt>
     void strip(const Texture& t,const float* m,unsigned n,PointAt point,bool write){
