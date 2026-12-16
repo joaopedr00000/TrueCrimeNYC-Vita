@@ -46,6 +46,8 @@ class BootThreads {
     struct Timer {uint32_t address=0,dpc=0,period_ms=0;uint64_t due_us=0;bool armed=false;};
     std::array<Timer,64> timers_{};
     bool pumping_=false;
+    struct Irq {uint32_t object=0,routine=0,context=0,irq=0;bool connected=false;};
+    std::array<Irq,16> irq_{};
     struct Contiguous {uint32_t offset=0,size=0;std::unique_ptr<uint8_t[]> storage;std::vector<uint8_t> persistent;};
     std::array<Contiguous,128> contiguous_{};
     static constexpr uint32_t physical_size=192u<<20,physical_budget=96u<<20;
@@ -306,6 +308,40 @@ public:
         if(!pump(ctx))return false;
         auto a=[&](uint32_t i){return read(ctx.esp+4+4*i);};
         auto ret=[&](uint32_t value,uint32_t count){ctx.eax=value;ctx.esp+=4+4*count;};
+        if(ord==44){
+            const uint32_t line=a(0),out_irql=a(1);
+            if(line>27){ret(0,2);return true;}
+            if(out_irql)*x86_guest_span(base_,out_irql,1)=static_cast<uint8_t>(27-line);
+            std::fprintf(log_,"[build=B24] irq_vector line=%u vector=%u irql=%u\n",line,0x30u+line,27-line);std::fflush(log_);
+            ret(0x30u+line,2);return true;
+        }
+        if(ord==109){
+            const uint32_t object=a(0),routine=a(1),context=a(2),vector=a(3),irql=a(4)&0xffu,mode=a(5),share=a(6)&0xffu;
+            if(!object||!routine||vector<0x30||vector>0x4b||irql>31||mode>1||share>1)return false;
+            auto* mem=x86_guest_span(base_,object,112);
+            Irq* slot=nullptr;
+            for(auto& r:irq_)if(r.object==object){slot=&r;break;}
+            if(!slot)for(auto& r:irq_)if(!r.object){slot=&r;break;}
+            if(!slot||slot->connected)return false;
+            *slot={object,routine,context,vector-0x30u,false};
+            std::memset(mem,0,112);write(object,routine);write(object+4,context);write(object+8,slot->irq);write(object+12,irql);
+            mem[17]=static_cast<uint8_t>(share);mem[18]=static_cast<uint8_t>(mode);
+            std::fprintf(log_,"[build=B24] irq_initialized object=%08x line=%u routine=%08x delivery=not_ported\n",object,slot->irq,routine);std::fflush(log_);
+            ret(0,7);return true;
+        }
+        if(ord==98||ord==100){
+            const uint32_t object=a(0);Irq* slot=nullptr;
+            for(auto& r:irq_)if(r.object==object&&object){slot=&r;break;}
+            if(!slot){ret(0,1);return true;}
+            if(ord==98){
+                if(slot->connected){ret(0,1);return true;}
+                for(auto& r:irq_)if(r.connected&&r.irq==slot->irq){ret(0,1);return true;}
+                slot->connected=true;
+            }else{if(!slot->connected){ret(0,1);return true;}slot->connected=false;}
+            *x86_guest_span(base_,object+16,1)=slot->connected?1:0;
+            std::fprintf(log_,"[build=B24] irq_registration line=%u connected=%u delivery=not_ported\n",slot->irq,unsigned(slot->connected));std::fflush(log_);
+            ret(1,1);return true;
+        }
         if(ord==255||ord==254){
             const uint32_t h=a(0),out_id=a(ord==255?4:1),start=a(ord==255?5:2),arg=a(ord==255?6:3);
             const uint32_t stack=ord==255?std::max(a(2),0x10000u):0x10000u;

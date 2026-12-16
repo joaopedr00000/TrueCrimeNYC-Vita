@@ -2,7 +2,7 @@ name: B07 local Vita bridge (no game data)
 on:
   push:
     branches: ['vita/b01-memory-probe']
-    paths: ['.github/workflows/vita-b06-local-link.yml', 'platform/vita/b01/boot_*']
+    paths: ['.github/workflows/vita-b06-local-link.yml', 'platform/vita/b01/boot_*', 'sdk/runtime/cpu/**']
   workflow_dispatch:
 permissions:
   contents: read

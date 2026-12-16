@@ -11,20 +11,26 @@ struct PageTable {
     static constexpr uint32_t page_size=4096;
     static constexpr uint32_t page_count=1u<<20;
     uint8_t** pages;
-    // B23: narrow software shadows for observed NV2A boot registers.
-    // PCI command/status plus PCRTC and PTIMER interrupt enables.
-    // No interrupts are delivered, no rendering or hardware mapping.
+    // B24: bounded virtual NV2A PCI identification and boot registers.
+    // These are guest data, never mapped to host hardware. No IRQ delivery.
     bool pbus_enabled=false;
     uint32_t pbus_command_status=0;
     uint32_t pbus_accesses=0;
     uint32_t crtc_interrupt_enable=0,timer_interrupt_enable=0;
     uint32_t crtc_accesses=0,timer_accesses=0;
+    uint32_t pci_id=0,pci_class=0,pfb_capacity=0,identity_accesses=0;
+    uint32_t pci_rom=0,pci_header=0,pci_config_accesses=0;
     uint8_t* pbus_span(uint32_t addr,size_t bytes) noexcept {
         if(!pbus_enabled || bytes!=4)return nullptr;
         switch(addr){
             case 0xfd001804u: ++pbus_accesses;return reinterpret_cast<uint8_t*>(&pbus_command_status);
             case 0xfd600140u: ++crtc_accesses;return reinterpret_cast<uint8_t*>(&crtc_interrupt_enable);
             case 0xfd009140u: ++timer_accesses;return reinterpret_cast<uint8_t*>(&timer_interrupt_enable);
+            case 0xfd001800u: ++identity_accesses;pci_id=0x02a010deu;return reinterpret_cast<uint8_t*>(&pci_id);
+            case 0xfd001808u: ++identity_accesses;pci_class=0x030000a1u;return reinterpret_cast<uint8_t*>(&pci_class);
+            case 0xfd10020cu: ++identity_accesses;pfb_capacity=64u*1024u*1024u;return reinterpret_cast<uint8_t*>(&pfb_capacity);
+            case 0xfd001830u: ++pci_config_accesses;return reinterpret_cast<uint8_t*>(&pci_rom);
+            case 0xfd00180cu: ++pci_config_accesses;return reinterpret_cast<uint8_t*>(&pci_header);
             default:return nullptr;
         }
     }

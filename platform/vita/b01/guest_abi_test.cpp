@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "cpu/x86_ops.h"
+#include "boot_graphics.h"
 #include <array>
 #include <cstdio>
 #include <cstdlib>
@@ -34,7 +35,11 @@ int main(){
     X86_MEM32(0xfd001804u)=0x00000007u;
     C(X86_MEM32(0xfd001804u)==7u);
     C(m.pbus_accesses==3u);
-    C(!m.pbus_span(0xfd001800u,4)); C(!m.pbus_span(0xfd001808u,4));
+    C(X86_MEM32(0xfd001800u)==0x02a010deu); C(X86_MEM32(0xfd001808u)==0x030000a1u);
+    C(X86_MEM32(0xfd10020cu)==64u*1024u*1024u); C(m.identity_accesses==3u);
+    X86_MEM32(0xfd001800u)=0; C(X86_MEM32(0xfd001800u)==0x02a010deu);
+    X86_MEM32(0xfd001830u)=0; X86_MEM32(0xfd00180cu)=0xf800u;
+    C(X86_MEM32(0xfd00180cu)==0xf800u); C(m.pci_config_accesses==3u);
     C(!m.pbus_span(0xfd001804u,2)); C(!m.pbus_span(0xfd001805u,4));
     C(!m.pbus_span(0xfd001804u,8));
     X86_MEM32(0xfd600140u)=0;
@@ -43,5 +48,13 @@ int main(){
     C(m.crtc_accesses==2u && m.timer_accesses==2u);
     C(!m.span(0xfd600140u,4)); C(!m.pbus_span(0xfd600100u,4));
     C(!m.pbus_span(0xfd009100u,4)); C(!m.pbus_span(0xfd009140u,1));
-    std::printf("B23 generated-memory ABI: %u checks passed\n",checks);
+    using tcnyc::vita::TextureArena;
+    TextureArena arena; TextureArena::Slot slot;
+    for(unsigned i=0;i<TextureArena::capacity;++i){C(arena.reserve(4,slot));C(slot.offset%64u==0);}
+    C(!arena.reserve(4,slot));arena.reset();C(arena.reserve(TextureArena::budget,slot));C(!arena.reserve(4,slot));
+    uint32_t src[4]={0xff112233u,0x80445566u,0x00123456u,0xffabcdefu},dst[16]{};
+    C(tcnyc::vita::linear_rgba(src,4,dst,16,2,2,2,8,false));C(dst[0]==0xff332211u&&dst[1]==0x80665544u&&dst[8]==0x00563412u&&dst[2]==0);
+    C(tcnyc::vita::linear_rgba(src,4,dst,16,2,2,2,8,true));C(dst[8]==0xff563412u);
+    C(!tcnyc::vita::linear_rgba(src,3,dst,16,2,2,2,8,false));
+    std::printf("B24 generated-memory ABI: %u checks passed\n",checks);
 }
