@@ -44,9 +44,6 @@ class NativeScene {
     }
     // Vita Morton order has y in the least significant bit. Xbox P8
     // interleaves x first. DXT blocks on the disc are linear rows.
-    static unsigned tile(unsigned x,unsigned y,unsigned edge){
-        return ((x/edge+y/edge)*edge*edge)+(spread(x&(edge-1))<<1)+spread(y&(edge-1));
-    }
     template<class Texture>
     bool upload(const Texture& t,SceGxmTexture& dst){
         if(!t.src||!t.w||!t.h)return false;
@@ -82,22 +79,19 @@ class NativeScene {
                 fmt=t.fmt==12?SCE_GXM_TEXTURE_FORMAT_UBC1_ABGR:
                     t.fmt==14?SCE_GXM_TEXTURE_FORMAT_UBC2_ABGR:SCE_GXM_TEXTURE_FORMAT_UBC3_ABGR;
                 for(unsigned y=0;y<h;++y){
-                  const unsigned ypart=(y/edge)*edge*edge+spread(y&(edge-1));
+                  const unsigned ypart=(y&~(edge-1))*edge+spread(y&(edge-1));
                   for(unsigned x=0;x<w;++x){
-                    auto* p=data+(ypart+(x/edge)*edge*edge+(spread(x&(edge-1))<<1))*step;
+                    auto* p=data+(ypart+(x&~(edge-1))*edge+(spread(x&(edge-1))<<1))*step;
                     const auto* q=t.src+(y*w+x)*step;
                     if(step==8)std::memcpy(p,q,8);else std::memcpy(p,q,16);
                   }
                 }
             }else{
                 const auto edge=std::min(t.w,t.h);
-                for(unsigned y=0;y<t.h;++y){
-                    const unsigned ys=spread(y&(edge-1)),yb=(y/edge)*edge*edge;
-                    for(unsigned x=0;x<t.w;++x){
-                        const unsigned xs=spread(x&(edge-1)),b=yb+(x/edge)*edge*edge;
-                        const unsigned src=b+(ys<<1)+xs,dst=b+(xs<<1)+ys;
-                        std::memcpy(data+dst*4,t.palette+4*t.src[src],4);
-                    }
+                // Write in increasing CDRAM order without per-pixel division.
+                for(unsigned i=0;i<bytes;++i){
+                    const unsigned src=Texture::palette_index(i,edge);
+                    std::memcpy(data+i*4,t.palette+4*t.src[src],4);
                 }
             }
             if(sceGxmTextureInitSwizzled(&dst,data,fmt,t.w,t.h,1)<0)return false;
@@ -114,9 +108,7 @@ class NativeScene {
             auto* data=arena_+geometry+linear_;
             for(unsigned y=0;y<t.h;++y){
                 auto* row=reinterpret_cast<uint32_t*>(data)+stride*y;
-                const auto* src=t.src+y*t.pitch;
-                if(t.fmt==0x12)std::memcpy(row,src,t.w*4);
-                else for(unsigned x=0;x<t.w;++x)row[x]=t.sample(float(x),float(y));
+                t.expand_row(row,y);
                 std::fill(row+t.w,row+stride,row[t.w-1]);
             }
             if(sceGxmTextureInitLinear(&dst,data,SCE_GXM_TEXTURE_FORMAT_A8R8G8B8,t.w,t.h,1)<0)return false;

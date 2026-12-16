@@ -61,6 +61,19 @@ int main(){
     assert(queue.drain(ctx,base)==64&&calls==64&&ctx.eax==77&&ctx.esp==0x8000fff0);
     assert(!queue.drain(ctx,base));
     BootTexture tex;
+    for(unsigned w:{1u,2u,8u,32u})for(unsigned h:{1u,4u,16u,64u})
+        for(unsigned y=0;y<h;++y)for(unsigned x=0;x<w;++x){
+            unsigned vita=BootTexture::morton(y,x,h,w);
+            assert(BootTexture::palette_index(vita,std::min(w,h))==BootTexture::morton(x,y,w,h));
+        }
+    for(unsigned fmt:{0x12u,0x1du,0x1eu,0x1fu}){
+        for(unsigned j=0;j<80;++j)memory[0x6000+j]=uint8_t(17*j+33);
+        assert(tex.bind(ram,0x6000,fmt<<8,(9u<<16)|2,40<<16));
+        uint32_t row[10]={};
+        tex.expand_row(row,1);
+        for(unsigned j=0;j<9;++j)assert(row[j]==tex.sample(j,1));
+        assert(row[9]==0);
+    }
     memory[1]=0xf8;
     assert(tex.bind(ram,0,0x02210c29,0,0)&&tex.sample(0,0)==0xffff0000);
     assert(!tex.bind(ram,0x10000,0x02210c29,0,0));
@@ -171,5 +184,5 @@ int main(){
     files.release_cache();
     assert(!files.cached_bytes());
     assert(files.close(h));std::remove(path.c_str());rmdir(temp);
-    std::puts("B37 scene cache, streaming, object lifetime, APC queue, texture, split batch and SHA tests passed");
+    std::puts("B38 scene cache, streaming, object lifetime, APC queue, texture, split batch and SHA tests passed");
 }

@@ -27,6 +27,29 @@ struct BootTexture {
         }
         return index;
     }
+    // Xbox and GXM Morton orders differ only within each square tile.
+    // Swap adjacent bits locally and preserve the rectangular tile number.
+    static unsigned palette_index(unsigned i,unsigned edge){
+        const unsigned mask=edge*edge-1,lo=i&mask;
+        return (i&~mask)|((lo&0x55555555u)<<1)|((lo&0xaaaaaaaau)>>1);
+    }
+    void expand_row(uint32_t* dst,unsigned y)const{
+        const auto* row=src+y*pitch;
+        if(fmt==0x12){std::memcpy(dst,row,w*4);return;}
+        if(fmt==0x1f){
+            for(unsigned i=0;i<w;++i)dst[i]=0xffffffu|(uint32_t(row[i])<<24);
+        }else if(fmt==0x1d){
+            for(unsigned i=0;i<w;++i){
+                uint16_t v;std::memcpy(&v,row+2*i,2);
+                const unsigned c=((v&0xff00u)<<8)|(v&255u);
+                dst[i]=(((c&0x00f000f0u)<<4)|(c&0x000f000fu))*17u;
+            }
+        }else{
+            for(unsigned i=0;i<w;++i){
+                uint32_t c;std::memcpy(&c,row+4*i,4);dst[i]=c|0xff000000u;
+            }
+        }
+    }
     bool world()const{return blocks||fmt==11;}
 
     bool bind(vita_guest::PageTable& pages,uint32_t offset,uint32_t format,uint32_t size,uint32_t stride,uint32_t pal=0){
