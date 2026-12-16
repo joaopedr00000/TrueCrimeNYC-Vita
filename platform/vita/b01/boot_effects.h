@@ -6,6 +6,25 @@
 #include <algorithm>
 
 namespace tcnyc::vita {
+struct VitaViewport {
+    float sx,sy,dx;
+    // Preserve the aspect ratio of glyphs and sprites. Expand screen masks,
+    // edge-to-edge bands and the two halves of split fullscreen passes.
+    static VitaViewport overlay(float x0,float y0,float x1,float y1,unsigned w,unsigned h){
+        const float sy=544.f/h;
+        float l=std::min(x0,x1),r=std::max(x0,x1);
+        const bool full=l<=1&&r>=w-1.f;
+        const bool split=std::min(y0,y1)<=1&&std::max(y0,y1)>=h-1.f&&
+            ((l<=1&&std::abs(r-w*.5f)<=1)||(r>=w-1.f&&std::abs(l-w*.5f)<=1));
+        if(full||split)return {960.f/w,sy,0};
+        return {sy,sy,(960.f-sy*w)*.5f};
+    }
+    static float projection(float guest_x){
+        // The game already multiplies horizontal FOV scale by 0.75 in wide mode.
+        return (guest_x==.75f?16.f/9.f:4.f/3.f)*(544.f/960.f);
+    }
+};
+
 struct InlineFx {
     uint32_t format[16]{};
     void state(unsigned m,unsigned v){format[(m-0x1760)/4]=v&255;}

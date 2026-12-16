@@ -377,6 +377,11 @@ bool flush_commands(uint8_t* base){
     const auto back=X86_MEM32(gpu.color[1]+4);
 #ifdef TCNYC_USE_GXM
     presenter.front_end=!threads->mission_started;
+    // NTSC renderer + kScaleX, same field as src/game/camera.cpp.
+    if(auto* field=pages.span(0x36fe88,4)){
+        float x;std::memcpy(&x,field,4);
+        presenter.native().projection_x=tcnyc::vita::VitaViewport::projection(x);
+    }
 #endif
     const auto begin=Clock::now();
     bool decoded=presenter.decode(pages,gpu.width,gpu.height,back,words,used/4,frame_bytes==0);
@@ -505,6 +510,7 @@ int main(int argc,char** argv){
         std::fprintf(out,"[build=B39] free_user=%d free_cdram=%d\n",info.size_user,info.size_cdram);
 #ifdef TCNYC_USE_GXM
     const bool native=!enabled("ux0:data/TrueCrimeNYC/cpu.enable")&&presenter.native().start();
+    gpu.wide=native;
     sceKernelGetFreeMemorySize(&info);
     std::fprintf(out,"[build=B39] renderer=%s free_cdram=%d free_user=%d arena_capacity=%u\n",
         native?"gxm_960x544":"cpu_fallback",info.size_cdram,info.size_user,presenter.native().capacity());
@@ -532,7 +538,7 @@ int main(int argc,char** argv){
 #ifdef __vita__
             runtime.progress=&status_screen;
 #endif
-            runtime.set_game_path(path);threads=&runtime;active_image=&image;
+            runtime.set_game_path(path);threads=&runtime;runtime.wide=gpu.wide;active_image=&image;
             if(!runtime.init(base,out,ctx,image.stack_top,image.stack_top-0xd0001000u))throw Stop{2};
             bool abort=false;
             try{X86_PUSH32(0);x86_icall(ctx,base,image.entry);}

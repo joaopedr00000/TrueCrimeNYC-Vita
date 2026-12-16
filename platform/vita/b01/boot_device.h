@@ -21,6 +21,7 @@ struct BootDevice {
     std::array<uint32_t,3> color{};
     std::array<std::array<uint32_t,6>,8> tiles{};
     uint32_t depth=0,scratch=0,width=0,height=0;
+    bool wide=false;
     uint32_t create(uint8_t* base,uint32_t pp,uint32_t result,FILE* log){
         if(!pp||!scratch)return 0x8876086cu;
         x86_guest_span(base,pp,0x44);
@@ -46,7 +47,7 @@ struct BootDevice {
         X86_MEM32(device+0xeec)=height;
         for(auto off:{0x1a04,0x1a14,0x1a18})X86_MEM32(device+off)=color[1];
         X86_MEM32(device+0x1a08)=X86_MEM32(device+0x1a20)=depth;
-        X86_MEM32(device+0x1ddc)=0x400000;
+        X86_MEM32(device+0x1ddc)=wide?0x410000:0x400000;
         X86_MEM32(device+0x1dbc)=0x40000;
         X86_MEM32(device+0x1dc0)=1;
         auto* ramp=x86_guest_span(base,device+0x1e04,768);

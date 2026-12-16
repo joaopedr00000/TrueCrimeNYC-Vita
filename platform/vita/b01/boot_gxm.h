@@ -179,6 +179,7 @@ class NativeScene {
     }
 public:
     TexturePool pool;
+    float projection_x=VitaViewport::projection(1.f);
     unsigned calls=0,dropped=0,hits=0,uploads=0,effects=0;
     uint64_t fence_us=0;
     bool can_reuse()const{return cached_;}
@@ -258,7 +259,7 @@ public:
         // Preserve vertical FOV and extend horizontal FOV. Xbox uses
         // reverse depth, while this target clears to 1 and tests LESS_EQUAL.
         for(unsigned i=0;i<4;++i){
-            b.transform[i*4]=m[i]*(4.f*544/(3*960));
+            b.transform[i*4]=m[i]*projection_x;
             b.transform[i*4+1]=m[i+4];
             b.transform[i*4+2]=m[i+12]-m[i+8];
             b.transform[i*4+3]=m[i+12];
@@ -293,7 +294,7 @@ public:
         }else ++hits;
         if(count/4>(geometry-vb_)/sizeof(Vertex)){++dropped;return;}
         for(unsigned i=0;i<4;++i){
-            _vita2d_ortho_matrix[4*i]=m[i]*(4.f*544/(3*960));
+            _vita2d_ortho_matrix[4*i]=m[i]*projection_x;
             _vita2d_ortho_matrix[4*i+1]=m[i+4];
             _vita2d_ortho_matrix[4*i+2]=m[i+12]-m[i+8];
             _vita2d_ortho_matrix[4*i+3]=m[i+12];
@@ -329,12 +330,13 @@ public:
         if(vita2d_pool_free_space()<256){++dropped;return;}
         if(record_&&!city)compose();
         screen();
-        const float sx=544.f/h,dx=(960-sx*w)*.5f;
+        const auto layout=VitaViewport::overlay(v[0].x,v[0].y,v[2].x,v[2].y,w,h);
+        const float sx=layout.sx,sy=layout.sy,dx=layout.dx;
         auto snap=[](float x){return float(int(x+(x<0?-.5f:.5f)));};
         auto scale=[](unsigned c){return std::min(255u,2*(c&255));};
         if(!t.src){
             const uint32_t rgba=(color&0xff00ff00u)|((color&255u)<<16)|((color>>16)&255u);
-            vita2d_draw_rectangle(dx+v[0].x*sx,v[0].y*sx,(v[2].x-v[0].x)*sx,(v[2].y-v[0].y)*sx,rgba);
+            vita2d_draw_rectangle(dx+v[0].x*sx,v[0].y*sy,(v[2].x-v[0].x)*sx,(v[2].y-v[0].y)*sy,rgba);
             return;
         }
         vita2d_texture image{};
@@ -343,7 +345,7 @@ public:
         if(!quad){++dropped;return;}
         for(unsigned i=0;i<4;++i){
             const auto& a=v[i<2?i:5-i];
-            quad[i]={snap(dx+a.x*sx),snap(a.y*sx),0,t.world()?a.u:a.u/t.w,t.world()?a.v:a.v/t.h};
+            quad[i]={snap(dx+a.x*sx),snap(a.y*sy),0,t.world()?a.u:a.u/t.w,t.world()?a.v:a.v/t.h};
         }
         const uint32_t tint=scale(color>>16)|(scale(color>>8)<<8)|(scale(color)<<16)|(scale(color>>24)<<24);
         vita2d_draw_array_textured(&image,SCE_GXM_PRIMITIVE_TRIANGLE_STRIP,quad,4,tint);

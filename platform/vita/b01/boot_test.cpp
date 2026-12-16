@@ -59,6 +59,15 @@ int main(){
         }
         assert(done==rows);
     }
+    auto full=VitaViewport::overlay(0,480,640,0,640,480);
+    auto bar=VitaViewport::overlay(640,68,0,0,640,480);
+    auto half=VitaViewport::overlay(320,0,640,480,640,480);
+    auto label=VitaViewport::overlay(100,100,500,150,640,480);
+    assert(full.dx==0&&full.sx*640==960&&full.sy*480==544);
+    assert(bar.dx==0&&bar.sx==full.sx&&bar.sy==full.sy);
+    assert(half.dx==0&&half.sx*320==480);
+    assert(label.dx>100&&label.sx==label.sy);
+    assert(std::abs(VitaViewport::projection(.75f)*.75f-VitaViewport::projection(1))<.00001f);
     InlineFx fx;
     for(unsigned i=0;i<16;++i)fx.state(0x1760+4*i,2);
     fx.state(0x1760,0x32);fx.state(0x1768,0x22);fx.state(0x176c,0x40);

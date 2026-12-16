@@ -345,7 +345,7 @@ class BootThreads {
         return now_us()+uint64_t(std::max<int64_t>(0,interval/10-wall));
     }
 public:
-    bool mission_started=false;
+    bool mission_started=false,wide=false;
     void cache_report(){
 #ifdef __vita__
         SceKernelFreeMemorySizeInfo info{};info.size=sizeof info;
@@ -874,11 +874,11 @@ public:
             const uint32_t index=a(0),type=a(1),value=a(2),len=a(3),result=a(4);
             if(index==0xff){
                 // XC_MAX_OS is the user settings block, not the whole EEPROM.
-                // Virtual console: UTC, English, standard video, stereo, M rating.
+                // Virtual console: UTC, English, selected video mode, stereo, M rating.
                 std::array<uint8_t,0x60> data{};
                 auto set=[&](size_t off,uint32_t v){std::memcpy(data.data()+off,&v,4);};
                 std::memcpy(data.data()+8,"UTC",3);std::memcpy(data.data()+12,"UTC",3);
-                set(0x30,1);set(0x3c,2);set(0x58,2);set(0x5c,1);
+                set(0x30,1);set(0x34,wide?0x10000:0);set(0x3c,2);set(0x58,2);set(0x5c,1);
                 uint64_t sum=0;for(size_t i=4;i<data.size();i+=4){uint32_t w=0;std::memcpy(&w,data.data()+i,4);sum+=w;sum=(sum&0xffffffffu)+(sum>>32);}
                 set(0,~static_cast<uint32_t>(sum));
                 if(result)write(result,data.size());
@@ -894,7 +894,8 @@ public:
                 case 7:v=1;break; // guest default English
                 case 0x0a:v=2;break; // virtual guest profile: Mature game rating
                 case 0x11:v=2;break;
-                case 8:case 9:break; // standard video, stereo, automatic DST
+                case 8:v=wide?0x10000:0;break; // XC_VIDEO_FLAGS
+                case 9:break; // stereo
                 case 0x12:case 0x104:v=1;break;
                 case 0x103:v=0x00400100;break;
                 default:std::fprintf(log_,"[bound=unknown] guest_setting_unimplemented index=%x bytes=%u\n",index,len);checkpoint();return false; // unknown EEPROM contents
