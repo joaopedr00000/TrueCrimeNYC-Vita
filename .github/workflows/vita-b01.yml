@@ -28,3 +28,14 @@ jobs:
       - name: Compile and link platform probe
         run: |
           docker run --rm -v "$PWD:/workspace" -w /workspace vitasdk/vitasdk:2026.08 bash -ec 'arm-vita-eabi-g++ --version; cmake -S platform/vita/b01 -B /tmp/b01 -DCMAKE_BUILD_TYPE=Release; cmake --build /tmp/b01 --parallel 2; test -s /tmp/b01/b01-probe.self; cmake -S platform/vita/b01 -B /tmp/b02-lto -DCMAKE_BUILD_TYPE=Release -DTCNYC_PROBE_LTO=ON; cmake --build /tmp/b02-lto --parallel 2; test -s /tmp/b02-lto/b01-probe.self'
+  host-codegen:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build offline recompiler (no game input)
+        run: |
+          cmake -S platform/vita/b01/host_codegen -B /tmp/nyc-codegen -DCMAKE_BUILD_TYPE=Release
+          cmake --build /tmp/nyc-codegen --parallel 2
+          test -x /tmp/nyc-codegen/xbe_recomp
+          test -x /tmp/nyc-codegen/grid_patch
+          python3 -m py_compile platform/vita/b01/host_codegen/generate.py
