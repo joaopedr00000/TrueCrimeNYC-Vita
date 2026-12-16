@@ -63,9 +63,11 @@ jobs:
         run: |
           mkdir -p /tmp/nyc-abi
           docker run --rm -v "$PWD:/workspace" -v /tmp/nyc-abi:/output -w /workspace vitasdk/vitasdk:2026.08 bash -ec 'arm-vita-eabi-g++ -std=c++17 -O2 -Wall -Wextra -Werror -DTCNYC_VITA_SEGMENTED -Isdk/runtime -c platform/vita/b01/guest_abi_test.cpp -o /output/guest_abi_test.o'
-          cp -r sdk/runtime/cpu /tmp/nyc-abi/
-          cp platform/vita/b01/adapt_guest.py /tmp/nyc-abi/
-          tar -C /tmp/nyc-abi -czf /tmp/nyc-abi.tar.gz cpu adapt_guest.py
+          cp -r sdk/runtime/cpu sdk/runtime/xbe /tmp/nyc-abi/
+          cp platform/vita/b01/{adapt_guest.py,boot_image.h,boot_guest.cpp} /tmp/nyc-abi/
+          clang++ -std=c++17 -DTCNYC_VITA_SEGMENTED -Isdk/runtime -Wall -Wextra -Werror -c platform/vita/b01/boot_guest.cpp -o /tmp/nyc-abi/boot_guest_host.o
+          docker run --rm -v "$PWD:/workspace" -v /tmp/nyc-abi:/output -w /workspace vitasdk/vitasdk:2026.08 bash -ec 'arm-vita-eabi-g++ -std=c++17 -O1 -Wall -Wextra -Werror -DTCNYC_VITA_SEGMENTED -Isdk/runtime -c platform/vita/b01/boot_guest.cpp -o /output/boot_guest_arm.o'
+          tar -C /tmp/nyc-abi -czf /tmp/nyc-abi.tar.gz cpu xbe adapt_guest.py boot_image.h boot_guest.cpp
       - uses: actions/upload-artifact@v4
         with:
           name: nyc-guest-abi
