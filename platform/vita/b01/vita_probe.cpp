@@ -33,13 +33,13 @@ int main() {
     if(gxm>=0) {
         constexpr unsigned bytes=256*1024;
         const SceUID uid=sceKernelAllocMemBlock("tcnyc_b02_cdram",SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,bytes,nullptr);
-        std::fprintf(log,"%s operation=cdram_alloc bytes=%u rc=%d\n",uid<0?"[VMEM-bound]":"[bound=unknown]",bytes,uid);
+        std::fprintf(log,"[bound=unknown] operation=cdram_alloc bytes=%u rc=%d\n",bytes,uid);
         if(uid>=0) {
             void* ptr=nullptr;
             const int base_rc=sceKernelGetMemBlockBase(uid,&ptr);
             std::fprintf(log,"[bound=unknown] operation=cdram_base rc=%d\n",base_rc);
             if(base_rc>=0 && ptr) {
-                map_rc=sceGxmMapMemory(ptr,bytes,SCE_GXM_MEMORY_ATTRIB_READ|SCE_GXM_MEMORY_ATTRIB_WRITE);
+                map_rc=sceGxmMapMemory(ptr,bytes,static_cast<SceGxmMemoryAttribFlags>(SCE_GXM_MEMORY_ATTRIB_READ|SCE_GXM_MEMORY_ATTRIB_WRITE));
                 std::fprintf(log,"[bound=unknown] operation=gxm_map rc=%d bytes=%u\n",map_rc,bytes);
                 if(map_rc>=0) {
                     const int unmap=sceGxmUnmapMemory(ptr);
