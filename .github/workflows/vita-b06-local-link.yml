@@ -1,8 +1,8 @@
-name: B07 local Vita bridge (no game data)
+name: B30 local Vita bridge (no game data)
 on:
   push:
     branches: ['vita/b01-memory-probe']
-    paths: ['.github/workflows/vita-b06-local-link.yml', 'platform/vita/b01/boot_*', 'sdk/runtime/cpu/**']
+    paths: ['.github/workflows/vita-b06-local-link.yml', 'platform/vita/b01/boot_*', 'sdk/runtime/cpu/**', 'sdk/runtime/kernel/crypto.*']
   workflow_dispatch:
 permissions:
   contents: read
@@ -16,12 +16,17 @@ jobs:
           mkdir -p /tmp/nyc-link-kit
           docker run --rm -v "$PWD:/workspace" -v /tmp/nyc-link-kit:/output -w /workspace vitasdk/vitasdk:2026.08 bash -ec '
             set -x
-            arm-vita-eabi-g++ -std=c++17 -O1 -Wall -Wextra -Werror -DTCNYC_VITA_SEGMENTED -Isdk/runtime -c platform/vita/b01/boot_guest.cpp -o /output/boot_guest_arm.o
+            arm-vita-eabi-g++ -std=c++17 -O1 -Wall -Wextra -Werror -DTCNYC_VITA_SEGMENTED -Isdk/runtime -c platform/vita/b01/boot_guest.cpp -o /tmp/bridge.o
+            arm-vita-eabi-g++ -std=c++17 -O2 -Isdk/runtime -c sdk/runtime/kernel/crypto.cpp -o /tmp/crypto.o
+            arm-vita-eabi-ld -r /tmp/bridge.o /tmp/crypto.o -o /output/boot_guest_arm.o
           '
       - name: Compile host bridge for local original-entry replay
-        run: clang++ -std=c++17 -O1 -DTCNYC_VITA_SEGMENTED -Isdk/runtime -pthread -c platform/vita/b01/boot_guest.cpp -o /tmp/nyc-link-kit/boot_guest_host.o
+        run: |
+          clang++ -std=c++17 -O1 -DTCNYC_VITA_SEGMENTED -Isdk/runtime -pthread -c platform/vita/b01/boot_guest.cpp -o /tmp/bridge.o
+          clang++ -std=c++17 -O2 -Isdk/runtime -c sdk/runtime/kernel/crypto.cpp -o /tmp/crypto.o
+          ld -r /tmp/bridge.o /tmp/crypto.o -o /tmp/nyc-link-kit/boot_guest_host.o
       - name: Export open-source bridge for private local replay
-        run: tar -czf /tmp/nyc-link-kit/bridge-source.tar.gz platform/vita/b01/boot_*.h platform/vita/b01/boot_guest.cpp sdk/runtime/cpu sdk/runtime/xbe
+        run: tar -czf /tmp/nyc-link-kit/bridge-source.tar.gz platform/vita/b01/boot_*.h platform/vita/b01/boot_guest.cpp sdk/runtime/cpu sdk/runtime/xbe sdk/runtime/kernel/crypto.{h,cpp}
       - uses: actions/upload-artifact@v4
         with:
           name: nyc-vita-bridge
