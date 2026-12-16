@@ -30,6 +30,37 @@ e objetos abertos. Um workflow verde não comprova FPS no aparelho.
 | B37 | `2f4aeb9` adiciona o touchpad traseiro e corrige os centros dos analógicos. Referência para medir o desempenho. |
 | B38 | `6ccc5d5` grava texturas P8 em ordem sequencial, elimina divisões na ordenação dos blocos DXT e expande linhas da interface com operações inteiras. |
 
+## B40 experimental
+
+O log B39 do Vita a 500 MHz mostrou 269 quadros nas janelas com
+`swap` de 320 a 576. A média ponderada foi de 219 ms por quadro
+(4,57 FPS), com 88,6 ms na preparação da cena, 44,5 ms no desenho e
+0,17 ms na apresentação. A meta de 15 FPS exige 66,7 ms no total.
+
+- `cb32a4c` acelera acessos da engine às páginas mapeadas. Mantém a
+  validação para cruzamento de páginas, dispositivos e falhas. A compilação
+  privada incremental usa -O2 nas unidades 12, 13, 25–28, 36, 37 e 48–51.
+  As demais preservam os objetos da B39. A compilação limpa usa -O2 por padrão.
+- `1ac03fa` e `2f0d5e2` reaproveitam malhas estáticas com comparação de
+  todos os bytes e da escala UV. O cache usa até 17,1 MiB de RAM e deixa
+  uma margem de 32 MiB ao pedir novos blocos. Malhas animadas seguem
+  recalculadas a cada quadro.
+- `353931c` reduz colisões no cache de texturas GXM. `435faaa` evita cópias
+  na leitura dos programas de vértices e divisões na normalização.
+- `d5396da` e `e4190e9` recuperam a faixa de 544 vértices do céu e
+  sprites inclinados do menu original. Conferir visualmente no console.
+- `0dc31c1` corrige a prioridade rejeitada pelo Vita (0x80028023).
+  A saída de efeitos precisa de confirmação. Música e vozes seguem pendentes.
+
+Instalar sobre a B39 após copiar a pasta de saves. Comparar o mesmo
+trecho de Intro.exm em `ux0:data/TrueCrimeNYC/boot-b40.log`. Registrar
+`perf`, `mesh_hits`, `mesh_misses`, `reused_vertices`, `mesh_bytes`,
+`gpu_dropped` e `memory`. Os contadores de malha são cumulativos.
+Comparar as diferenças entre amostras. Conferir se a troca de área
+atualiza texturas e objetos e se o personagem continua visível.
+Próximo passo após o teste no aparelho é separar o tempo da lógica de
+jogo do custo de envio de comandos e medir o efeito do código ARM maior.
+
 ## B39 experimental
 
 O pacote de teste da B39 foi compilado com o código em `611c78e`, os módulos
@@ -130,7 +161,7 @@ nem no console para esta compilação.
   A meta inicial de 15 FPS exige média de até 66,7 ms por quadro.
   Priorizar a etapa mais lenta. Registrar quedas e picos de memória.
 
-## Prioridades após a B39
+## Prioridades após a B40
 
 1. **Estabilidade e controles**. Medir o pico de RAM e CDRAM na entrada,
    ao trocar de área e depois de voltar ao menu. Testar continuar jogo,

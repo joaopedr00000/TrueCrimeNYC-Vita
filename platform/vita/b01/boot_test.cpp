@@ -293,5 +293,5 @@ int main(){
     files.release_cache();
     assert(!files.cached_bytes());
     assert(files.close(h));std::remove(path.c_str());rmdir(temp);
-    std::puts("B39 scene cache, streaming, object lifetime, APC queue, texture, split batch and SHA tests passed");
+    std::puts("B40 scene cache, streaming, object lifetime, APC queue, texture, split batch and SHA tests passed");
 }

@@ -182,11 +182,11 @@ public:
             }
         }
         if(thread_<0){count_=0;bank_.reset();}
-        std::fprintf(log,"[build=B39] audio_bank=%u audio_port=%d audio_thread=%d audio_loaded=%u audio_create=%08x audio_start=%08x\n",
+        std::fprintf(log,"[build=B40] audio_bank=%u audio_port=%d audio_thread=%d audio_loaded=%u audio_create=%08x audio_start=%08x\n",
                      count_,port_,thread_,loaded,unsigned(create_rc),unsigned(start_rc));
     }
     void report(FILE* log)const{
-        std::fprintf(log,"[build=B39] audio_events=%u audio_played=%u audio_buffers=%u audio_dropped=%u audio_error=%08x\n",
+        std::fprintf(log,"[build=B40] audio_events=%u audio_played=%u audio_buffers=%u audio_dropped=%u audio_error=%08x\n",
            head_.load(),played_.load(),buffers_.load(),rejected_,unsigned(output_error_.load()));
     }
     void stop(){

@@ -28,18 +28,19 @@
 > **No game assets are included.** You must provide the files from your own legally acquired copy of the Xbox game. The launcher detects the supported US NTSC and European PAL discs (standard, French/Spanish/Italian, and German) by checking their Xbox executable. This is an unofficial fan project, not affiliated with or endorsed by Activision or the original developers.
 
 
-## PS Vita — B39 experimental (source)
+## PS Vita — B40 experimental (source)
 
-The Vita port targets the original US Xbox disc. B39 adds experimental
-Globals sound effects, widescreen screen effects and material UV scaling.
-It also batches compatible geometry and converts large textures in parallel.
+The Vita port targets the original US Xbox disc. B40 accelerates
+translated memory accesses and reuses static city geometry in RAM.
+It also reduces texture cache conflicts, restores original menu sky
+geometry and adjusts the sound effects worker priority.
 The fourth core is used when the Vita permits that affinity. See
 [ROADMAP-VITA.md](ROADMAP-VITA.md) for controls, logs, tests and limitations.
 Music, dialogue and some visual effects remain incomplete. Performance
 on physical hardware is unverified. The manual B36 packaging workflow
 remains pinned to its reviewed revision.
 
-Build privately from your own matching `default.xbe` using [the Vita build instructions](platform/vita/b01/B30.md) and [native renderer setup](platform/vita/b01/B33.md). The public CI builds the open bridge and synthetic tests only, not a game VPK. Read `ux0:data/TrueCrimeNYC/boot-b39.log` for diagnostics.
+Build privately from your own matching `default.xbe` using [the Vita build instructions](platform/vita/b01/B30.md) and [native renderer setup](platform/vita/b01/B33.md). The public CI builds the open bridge and synthetic tests only, not a game VPK. Read `ux0:data/TrueCrimeNYC/boot-b40.log` for diagnostics.
 
 ## What is this?
 
