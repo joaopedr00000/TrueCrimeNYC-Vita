@@ -161,7 +161,10 @@ public:
         const auto partition_prefix=root_+"/partitions/";
         const bool partition=current.compare(0,partition_prefix.size(),partition_prefix)==0;
         const bool create_dir=partition&&(options&1u)&&(disposition==2||disposition==3);
-        if((access&0x40000000u)||(access&2u)||(options&0x1000u)||(disposition!=1&&disposition!=3&&!create_dir))return 0xc0000022u;
+        // Directory handles may request FILE_ADD_FILE/FILE_ADD_SUBDIRECTORY.
+        // Grant that request only in the sandbox; file writes are still denied.
+        const bool partition_directory=partition&&(options&1u);
+        if((!partition_directory&&((access&0x40000000u)||(access&2u)))||(options&0x1000u)||(disposition!=1&&disposition!=3&&!create_dir))return 0xc0000022u;
         size_t pos=0;
         while(pos<rest.size()){
             auto end=rest.find('/',pos);if(end==std::string::npos)end=rest.size();
