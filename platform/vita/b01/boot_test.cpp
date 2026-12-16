@@ -104,5 +104,5 @@ int main(){
     assert(done==1986332&&output[0]==0xee&&output[done+1]==0xee);
     assert(!std::memcmp(output.data()+1,expected.data()+36864,done));
     assert(files.close(h));std::remove(path.c_str());rmdir(temp);
-    std::puts("B32 scene cache, streaming, object lifetime, APC queue, texture, split batch and SHA tests passed");
+    std::puts("B33 scene cache, streaming, object lifetime, APC queue, texture, split batch and SHA tests passed");
 }

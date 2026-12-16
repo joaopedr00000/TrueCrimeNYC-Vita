@@ -1,4 +1,6 @@
-See [B32 CPU improvements and frame timing](B32.md) for the latest package and log names.
+See [B33 native GXM and character rendering](B33.md) for the current build.
+
+See [B32 CPU improvements and frame timing](B32.md) for the timing fields.
 
 See [B30 build, test results and remaining limitations](B30.md) for the current Vita port. The following notes describe the original probe.
 

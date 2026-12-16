@@ -17,21 +17,38 @@ struct BootTexture {
     const uint8_t* src=nullptr;
     uint32_t fmt=0,w=0,h=0,pitch=0;
     bool blocks=false;
+    const uint8_t* palette=nullptr;
+    unsigned storage()const{return pitch*(blocks?(h+3)/4:h);}
+    static unsigned morton(unsigned x,unsigned y,unsigned w,unsigned h){
+        unsigned index=0,shift=0;
+        for(unsigned bit=1;bit<w||bit<h;bit<<=1){
+            if(bit<w)index|=unsigned((x&bit)!=0)<<shift++;
+            if(bit<h)index|=unsigned((y&bit)!=0)<<shift++;
+        }
+        return index;
+    }
+    bool world()const{return blocks||fmt==11;}
 
-    bool bind(vita_guest::PageTable& pages,uint32_t offset,uint32_t format,uint32_t size,uint32_t stride){
-        src=nullptr;
+    bool bind(vita_guest::PageTable& pages,uint32_t offset,uint32_t format,uint32_t size,uint32_t stride,uint32_t pal=0){
+        src=nullptr;palette=nullptr;
         fmt=(format>>8)&255;
         blocks=fmt==12||fmt==14||fmt==15;
-        if(blocks){
+        if(world()){
             w=1u<<((format>>20)&15);h=1u<<((format>>24)&15);
             pitch=((w+3)/4)*(fmt==12?8:16);
+            if(fmt==11){
+                pitch=w;
+                if(!pal||pal>=(192u<<20))return false;
+                palette=pages.span(0x80000000u+pal,1024);
+                if(!palette)return false;
+            }
         }else{
             if(fmt!=0x1d&&fmt!=0x12&&fmt!=0x1e&&fmt!=0x1f)return false;
             w=size>>16;h=size&65535;pitch=stride>>16;
             if(pitch<w*(fmt==0x1d?2u:fmt==0x1f?1u:4u))return false;
         }
         if(!w||!h||w>2048||h>2048||pitch>8192||offset>=192u<<20)return false;
-        src=pages.span(0x80000000u+offset,pitch*(blocks?(h+3)/4:h));
+        src=pages.span(0x80000000u+offset,storage());
         return src!=nullptr;
     }
     static uint32_t rgb565(uint32_t c){
@@ -62,8 +79,13 @@ struct BootTexture {
         return (col&0xffffffu)|(alpha<<24);
     }
     uint32_t sample(float u,float v)const{
-        if(blocks){u*=w;v*=h;}
+        if(world()){u*=w;v*=h;}
         const unsigned x=unsigned(std::clamp(u,0.f,float(w-1))),y=unsigned(std::clamp(v,0.f,float(h-1)));
+        if(fmt==11){
+            uint32_t color;
+            std::memcpy(&color,palette+4*src[morton(x,y,w,h)],4);
+            return color;
+        }
         if(blocks)return block(src+(y/4)*pitch+(x/4)*(fmt==12?8:16),fmt,4*(y&3)+(x&3));
         auto* row=src+y*pitch;
         if(fmt==0x1f)return 0xffffffu|(uint32_t(row[x])<<24);
@@ -79,14 +101,18 @@ struct BootTexture {
 class BootPresenter {
     BootScene scene_;
     bool pending_=false,reuse_=false;
+    bool blending_=false,depth_=true;
+    uint32_t blend_dst_=0;
+    std::array<unsigned,16> targets_{};
+    unsigned targets_used_=0;
     unsigned age_=0;
     // Bounds of the NV097 registers used by method(). Keep packets that
     // start outside a range but increment into it.
     static bool relevant(unsigned first,unsigned last){
-        return (first<=0x210&&last>=0x210)||(first<=0x1524&&last>=0x1518)||
-               (first<=0x1760&&last>=0x1720)||(first<=0x1810&&last>=0x17fc)||
+        return (first<=0x348&&last>=0x210)||(first<=0x1524&&last>=0x1518)||
+               (first<=0x1770&&last>=0x1720)||(first<=0x1810&&last>=0x17fc)||
                (first<=0x18cc&&last>=0x18c8)||(first<=0x194c&&last>=0x194c)||
-               (first<=0x1b1c&&last>=0x1b00)||(first<=0x1ea4&&last>=0x1ea4);
+               (first<=0x1b20&&last>=0x1b00)||(first<=0x1ea4&&last>=0x1ea4);
     }
     void resolve(){
         if(pending_&&scene_.triangles)scene_.resolve(pixels_.data(),width_,height_);
@@ -95,7 +121,7 @@ class BootPresenter {
     struct Vertex{float x,y,u,v;};
     std::array<Vertex,4> verts_{};
     uint32_t width_=0,height_=0;
-    uint32_t color_=0xffffffff,offset_=0,format_=0,stride_=0,size_=0;
+    uint32_t color_=0xffffffff,offset_=0,format_=0,stride_=0,size_=0,palette_=0;
     uint32_t primitive_=0,target_=0,back_=0,vertices_=0;
     bool enabled_=false,texcoord_=false;
     float u_=0,v_=0;
@@ -120,10 +146,18 @@ class BootPresenter {
         const int y1=std::min(int(height_),int(std::round(std::max(a.y,c.y))));
         if(x0>=x1||y0>=y1)return;
         BootTexture texture;
-        if(enabled_&&texcoord_&&!texture.bind(pages,offset_,format_,size_,stride_)){++skipped;return;}
-        resolve();
+        if(enabled_&&texcoord_&&!texture.bind(pages,offset_,format_,size_,stride_,palette_)){++skipped;return;}
+        // Secondary render targets do not contain a guest CPU image.
+        if(texture.src&&std::find(targets_.begin(),targets_.begin()+targets_used_,offset_)!=
+           targets_.begin()+targets_used_){++skipped;return;}
         ++quads;
         if(texture.src)++textured;
+#ifdef TCNYC_USE_GXM
+        if(scene_.native.active()){
+            scene_.native.overlay(texture,verts_,color_,width_,height_);return;
+        }
+#endif
+        resolve();
         const float du=(c.u-a.u)/(c.x-a.x),dv=(c.v-a.v)/(c.y-a.y);
         for(int y=y0;y<y1;++y){
             auto* row=pixels_.data()+y*width_;
@@ -139,20 +173,31 @@ class BootPresenter {
     }
     void method(vita_guest::PageTable& pages,uint32_t m,uint32_t val){
         switch(m){
-        case 0x1720:case 0x1760:case 0x1ea4:scene_.state(m,val);break;
+        case 0x1720:case 0x172c:case 0x1730:case 0x176c:case 0x1770:case 0x1760:case 0x1ea4:scene_.state(m,val);break;
         case 0x1810:
             if(!reuse_&&target_==back_&&primitive_==6&&enabled_){
+                // Additive glows without depth testing are not opaque world meshes.
+                if(blending_&&!depth_&&blend_dst_==1){scene_.reset_strip();break;}
                 BootTexture tex;
-                if(tex.bind(pages,offset_,format_,size_,stride_)&&tex.blocks){
+                if(tex.bind(pages,offset_,format_,size_,stride_,palette_)&&tex.world()){
                     scene_.arrays(pages,val,tex);pending_=true;
                 }
             }
             break;
-        case 0x210:target_=val;break;
+        case 0x210:
+            target_=val;
+            if(val&&val!=back_&&targets_used_<targets_.size()&&
+               std::find(targets_.begin(),targets_.begin()+targets_used_,val)==targets_.begin()+targets_used_)
+                targets_[targets_used_++]=val;
+            break;
+        case 0x304:blending_=val!=0;break;
+        case 0x30c:depth_=val!=0;break;
+        case 0x348:blend_dst_=val;break;
         case 0x1b00:offset_=val;break;
         case 0x1b04:format_=val;break;
         case 0x1b0c:enabled_=(val&0x40000000u)!=0;break;
         case 0x1b10:stride_=val;break;
+        case 0x1b20:palette_=val&0xffffffc0u;break;
         case 0x1b1c:size_=val;break;
         case 0x17fc:scene_.reset_strip();primitive_=val;vertices_=0;texcoord_=false;break;
         case 0x194c:color_=val;break;
@@ -207,6 +252,11 @@ class BootPresenter {
 public:
     uint32_t quads=0,textured=0,skipped=0;
     static uint32_t abgr(uint32_t c){return 0xff000000u|((c&255)<<16)|(c&0xff00)|((c>>16)&255);}
+#ifdef TCNYC_USE_GXM
+    NativeScene& native(){return scene_.native;}
+    bool front_end=true;
+#endif
+    unsigned skinned()const{return reuse_?0:scene_.skinned;}
     unsigned triangles()const{return reuse_?0:scene_.triangles;}
     bool reuse_background(){
         if(!scene_.triangles||age_>=7)return false;
@@ -215,6 +265,9 @@ public:
     }
     bool reused()const{return reuse_;}
     void end_frame(bool decoded){
+#ifdef TCNYC_USE_GXM
+        if(!decoded)native().finish(false);
+#endif
         if(!decoded)age_=7;
         else if(reuse_)++age_;
         else age_=0;
@@ -229,6 +282,11 @@ public:
             pending_=false;
             width_=width;height_=height;target_=back_=back;
             quads=textured=skipped=vertices_=primitive_=0;
+            targets_used_=0;
+#ifdef TCNYC_USE_GXM
+            if(native().active())native().begin(reuse_,front_end);
+            else
+#endif
             if(reuse_){
                 pixels_.resize(width*height);
                 scene_.resolve(pixels_.data(),width,height);
@@ -248,6 +306,9 @@ public:
     }
 #ifdef __vita__
     bool present(){
+#ifdef TCNYC_USE_GXM
+        if(native().active()){native().finish(true);return true;}
+#endif
         resolve();
 #ifdef TCNYC_USE_VITAGL
         if(present_gl())return true;

@@ -1,0 +1,219 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+#ifdef TCNYC_USE_GXM
+#include <vita2d.h>
+#include <algorithm>
+#include <array>
+#include <cstring>
+#include <vector>
+
+// libvita2d a8f15ab. Its texture vertex program takes xyz, uv and a
+// column-major 4x4 transform. No runtime shader compiler is required.
+extern "C" float _vita2d_ortho_matrix[16];
+
+namespace tcnyc::vita {
+class NativeScene {
+    using Vertex=vita2d_texture_vertex;
+    static constexpr unsigned geometry=6<<20,ui=6<<20,textures=24<<20;
+    uint8_t* arena_=nullptr;
+    unsigned vb_=0,linear_=0,resident_=0,frame_=0;
+    SceGxmContext* ctx_=nullptr;
+    struct Entry {
+        const uint8_t* src=nullptr;
+        const uint8_t* palette=nullptr;
+        unsigned fmt=0,width=0,height=0,pitch=0,frame=0;
+        uint32_t tag=0;
+        SceGxmTexture image{};
+    };
+    std::array<Entry,2048> cache_{};
+    struct Batch {
+        Vertex* vertices;
+        unsigned n;
+        float transform[16];
+        SceGxmTexture image;
+    };
+    std::vector<Batch> city_;
+    bool drawing_=false,record_=false;
+    static unsigned spread(unsigned x){
+        x=(x|(x<<8))&0x00ff00ff;
+        x=(x|(x<<4))&0x0f0f0f0f;
+        x=(x|(x<<2))&0x33333333;
+        return (x|(x<<1))&0x55555555;
+    }
+    // Vita Morton order has y in the least significant bit. Xbox P8
+    // interleaves x first. DXT blocks on the disc are linear rows.
+    static unsigned tile(unsigned x,unsigned y,unsigned edge){
+        return ((x/edge+y/edge)*edge*edge)+(spread(x&(edge-1))<<1)+spread(y&(edge-1));
+    }
+    template<class Texture>
+    bool upload(const Texture& t,SceGxmTexture& dst){
+        if(!t.src||!t.w||!t.h)return false;
+        const auto bytes=t.storage();
+        auto key=unsigned(reinterpret_cast<uintptr_t>(t.src)>>6);
+        auto& e=cache_[(key^(key>>10)^t.fmt)&(cache_.size()-1)];
+        const bool same=e.src==t.src&&e.palette==t.palette&&e.fmt==t.fmt&&
+            e.width==t.w&&e.height==t.h&&e.pitch==t.pitch;
+        if(same&&e.frame==frame_){dst=e.image;return true;}
+        uint32_t tag=0;
+        if(t.world()){
+            // Revalidate streamed texture storage after guest address reuse.
+            if(bytes<4)return false;
+            for(unsigned k=0;k<16;++k){
+                uint32_t word;std::memcpy(&word,t.src+(bytes-4)*k/15,4);
+                tag=(tag^word)*16777619u;
+            }
+            if(t.palette){
+                for(int k=0;k<256;++k){
+                    uint32_t word;std::memcpy(&word,t.palette+4*k,4);
+                    tag=(tag^word)*16777619u;
+                }
+            }
+            if(same&&e.tag==tag){dst=e.image;e.frame=frame_;return true;}
+            const unsigned size=t.palette?bytes*4:bytes;
+            if(size>textures-resident_)return false;
+            auto* data=arena_+geometry+ui+resident_;
+            resident_+=(size+63)&~63u;
+            SceGxmTextureFormat fmt=SCE_GXM_TEXTURE_FORMAT_A8R8G8B8;
+            if(t.blocks){
+                const unsigned w=(t.w+3)/4,h=(t.h+3)/4,edge=std::min(w,h);
+                const unsigned step=t.fmt==12?8:16;
+                fmt=t.fmt==12?SCE_GXM_TEXTURE_FORMAT_UBC1_ABGR:
+                    t.fmt==14?SCE_GXM_TEXTURE_FORMAT_UBC2_ABGR:SCE_GXM_TEXTURE_FORMAT_UBC3_ABGR;
+                for(unsigned y=0;y<h;++y)for(unsigned x=0;x<w;++x){
+                    auto* p=data+tile(x,y,edge)*step;
+                    const auto* q=t.src+(y*w+x)*step;
+                    if(step==8)std::memcpy(p,q,8);else std::memcpy(p,q,16);
+                }
+            }else{
+                const auto edge=std::min(t.w,t.h);
+                for(unsigned y=0;y<t.h;++y)for(unsigned x=0;x<t.w;++x){
+                    const unsigned src=tile(y,x,edge);
+                    std::memcpy(data+tile(x,y,edge)*4,t.palette+4*t.src[src],4);
+                }
+            }
+            if(sceGxmTextureInitSwizzled(&dst,data,fmt,t.w,t.h,1)<0)return false;
+            sceGxmTextureSetUAddrMode(&dst,SCE_GXM_TEXTURE_ADDR_REPEAT);
+            sceGxmTextureSetVAddrMode(&dst,SCE_GXM_TEXTURE_ADDR_REPEAT);
+        }else{
+            if(bytes>ui-linear_)return false;
+            auto* data=arena_+geometry+linear_;
+            linear_+=(bytes+63)&~63u;
+            std::memcpy(data,t.src,bytes);
+            if(t.fmt==0x1e){
+                auto* words=reinterpret_cast<uint32_t*>(data);
+                for(unsigned k=0;k<bytes/4;++k)words[k]|=0xff000000u;
+            }
+            auto fmt=t.fmt==0x1d?SCE_GXM_TEXTURE_FORMAT_A4R4G4B4:
+                t.fmt==0x1f?SCE_GXM_TEXTURE_FORMAT_U8_R111:SCE_GXM_TEXTURE_FORMAT_A8R8G8B8;
+            if(sceGxmTextureInitLinearStrided(&dst,data,fmt,t.w,t.h,t.pitch)<0)return false;
+            sceGxmTextureSetUAddrMode(&dst,SCE_GXM_TEXTURE_ADDR_CLAMP);
+            sceGxmTextureSetVAddrMode(&dst,SCE_GXM_TEXTURE_ADDR_CLAMP);
+        }
+        sceGxmTextureSetMagFilter(&dst,SCE_GXM_TEXTURE_FILTER_LINEAR);
+        sceGxmTextureSetMinFilter(&dst,SCE_GXM_TEXTURE_FILTER_LINEAR);
+        e={t.src,t.palette,t.fmt,t.w,t.h,t.pitch,frame_,tag,dst};
+        return true;
+    }
+    void depth(SceGxmDepthFunc fn,SceGxmDepthWriteMode mode){
+        sceGxmSetFrontDepthFunc(ctx_,fn);sceGxmSetBackDepthFunc(ctx_,fn);
+        sceGxmSetFrontDepthWriteEnable(ctx_,mode);sceGxmSetBackDepthWriteEnable(ctx_,mode);
+    }
+    void issue(const Batch& b){
+        if(vita2d_pool_free_space()<64){++dropped;return;}
+        depth(SCE_GXM_DEPTH_FUNC_LESS_EQUAL,SCE_GXM_DEPTH_WRITE_ENABLED);
+        std::memcpy(_vita2d_ortho_matrix,b.transform,64);
+        vita2d_texture tex{};tex.gxm_tex=b.image;
+        vita2d_draw_array_textured(&tex,SCE_GXM_PRIMITIVE_TRIANGLE_STRIP,b.vertices,b.n,0xffffffff);
+        ++calls;
+    }
+public:
+    unsigned calls=0,dropped=0;
+    unsigned used()const{return vb_+linear_+resident_;}
+    bool active()const{return ctx_!=nullptr;}
+    bool start(){
+        SceUID block=sceKernelAllocMemBlock("tcnyc_gpu",SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,
+                                            geometry+ui+textures,nullptr);
+        if(block<0)return false;
+        void* p=nullptr;
+        if(sceKernelGetMemBlockBase(block,&p)<0||!p){sceKernelFreeMemBlock(block);return false;}
+        if(vita2d_init_advanced(512<<10)<=0||!vita2d_get_context()||
+           sceGxmMapMemory(p,geometry+ui+textures,SCE_GXM_MEMORY_ATTRIB_READ)<0){
+            sceKernelFreeMemBlock(block);return false;
+        }
+        arena_=static_cast<uint8_t*>(p);ctx_=vita2d_get_context();
+        vita2d_set_vblank_wait(0);vita2d_set_clear_color(0xff000000);
+        return true;
+    }
+    void begin(bool reuse,bool record){
+        if(!active())return;
+        // Never overwrite vertices or images referenced by a pending draw.
+        vita2d_wait_rendering_done();
+        ++frame_;calls=dropped=linear_=0;record_=record;
+        if(!reuse){
+            city_.clear();vb_=0;
+            if(resident_>textures/2){
+                resident_=0;
+                for(auto& e:cache_)e.src=nullptr;
+            }
+        }
+        vita2d_start_drawing();drawing_=true;
+        depth(SCE_GXM_DEPTH_FUNC_ALWAYS,SCE_GXM_DEPTH_WRITE_ENABLED);
+        vita2d_clear_screen();
+        if(reuse)for(const auto& batch:city_)issue(batch);
+    }
+    template<class Texture,class PointAt>
+    void strip(const Texture& t,const float* m,unsigned n,PointAt point){
+        if(n<3)return;
+        if(n>(geometry-vb_)/sizeof(Vertex)){++dropped;return;}
+        Batch b{};b.n=n;
+        if(!upload(t,b.image)){++dropped;return;}
+        b.vertices=reinterpret_cast<Vertex*>(arena_+vb_);vb_+=n*sizeof(Vertex);
+        for(unsigned i=0;i<n;++i){
+            const auto p=point(i);
+            b.vertices[i]={p.x,p.y,p.z,p.u,p.v};
+        }
+        // Preserve vertical FOV and extend horizontal FOV. Xbox uses
+        // reverse depth, while this target clears to 1 and tests LESS_EQUAL.
+        for(unsigned i=0;i<4;++i){
+            b.transform[i*4]=m[i]*(4.f*544/(3*960));
+            b.transform[i*4+1]=m[i+4];
+            b.transform[i*4+2]=m[i+12]-(i==3?.01f:0.f);
+            b.transform[i*4+3]=m[i+12];
+        }
+        issue(b);
+        if(record_)city_.push_back(b);
+    }
+    template<class Texture,class Vertices>
+    void overlay(const Texture& t,const Vertices& v,unsigned color,unsigned w,unsigned h){
+        if(!(color>>24))return;
+        if(vita2d_pool_free_space()<256){++dropped;return;}
+        depth(SCE_GXM_DEPTH_FUNC_ALWAYS,SCE_GXM_DEPTH_WRITE_DISABLED);
+        const float sx=544.f/h,dx=(960-sx*w)*.5f;
+        const float screen[16]={2.f/960,0,0,0,0,-2.f/544,0,0,0,0,1,0,-1,1,0,1};
+        std::memcpy(_vita2d_ortho_matrix,screen,sizeof screen);
+        auto scale=[](unsigned c){return std::min(255u,2*(c&255));};
+        if(!t.src){
+            const auto rgba=RGBA8(color>>16,color>>8,color,color>>24);
+            vita2d_draw_rectangle(dx+v[0].x*sx,v[0].y*sx,(v[2].x-v[0].x)*sx,(v[2].y-v[0].y)*sx,rgba);
+            return;
+        }
+        vita2d_texture image{};
+        if(!upload(t,image.gxm_tex)){++dropped;return;}
+        auto* quad=static_cast<Vertex*>(vita2d_pool_memalign(sizeof(Vertex)*4,4));
+        if(!quad){++dropped;return;}
+        for(unsigned i=0;i<4;++i){
+            const auto& a=v[i<2?i:5-i];
+            quad[i]={dx+a.x*sx,a.y*sx,0,t.world()?a.u:a.u/t.w,t.world()?a.v:a.v/t.h};
+        }
+        const uint32_t tint=scale(color>>16)|(scale(color>>8)<<8)|(scale(color)<<16)|(scale(color>>24)<<24);
+        vita2d_draw_array_textured(&image,SCE_GXM_PRIMITIVE_TRIANGLE_STRIP,quad,4,tint);
+        ++calls;
+    }
+    void finish(bool display){
+        if(!drawing_)return;
+        vita2d_end_drawing();drawing_=false;
+        if(display)vita2d_swap_buffers();
+    }
+};
+} // namespace tcnyc::vita
+#endif

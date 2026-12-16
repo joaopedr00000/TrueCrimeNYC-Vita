@@ -133,7 +133,7 @@ void d3d_checkpoint(const char* name,unsigned& count,X86Context& ctx,uint8_t* ba
     auto* table=reinterpret_cast<vita_guest::PageTable*>(base);
     uint32_t caller=0;
     if(auto* p=table->span(ctx.esp,4))std::memcpy(&caller,p,4);
-    std::fprintf(out,"[build=B32] d3d_hook name=%s call=%u caller=%08x mode=original\n",name,count,caller);
+    std::fprintf(out,"[build=B33] d3d_hook name=%s call=%u caller=%08x mode=original\n",name,count,caller);
     std::fflush(out);
 }
 }
@@ -196,7 +196,7 @@ X86_FUNC(sub_0024C020) {
             for(unsigned i=0;i<extra;++i)X86_MEM32(nodes+i*12)=i+1==extra?next:nodes+(i+1)*12;
             X86_MEM32(slot)=nodes;
             extended=true;
-            std::fprintf(out,"[build=B32] stream_ring extra=%u\n",extra);
+            std::fprintf(out,"[build=B33] stream_ring extra=%u\n",extra);
         }
     }
     const uint32_t request=arg(ctx,base,0);
@@ -220,7 +220,7 @@ X86_FUNC(sub_00294AC2) {
     }
     // DSERR_NODRIVER is handled by the game. No simulated audio device.
     if(auto dst=arg(ctx,base,1))X86_MEM32(dst)=0;
-    std::fprintf(out,"[build=B32] audio_disabled DirectSoundCreate status=88780078\n");
+    std::fprintf(out,"[build=B33] audio_disabled DirectSoundCreate status=88780078\n");
     done(ctx,0x88780078,3);
 }
 // Listener updates are issued every frame even after a failed open.
@@ -244,7 +244,7 @@ X86_EXTERN_FUNC(__imp__sub_00241020);
 X86_FUNC(sub_00241020) {
     const auto caller=X86_MEM32(ctx.esp);
     if(caller==0xa9a58||caller==0xa9a66||caller==0xa9a74||caller==0xa9a80){
-        std::fprintf(out,"[build=B32] startup_movie_skipped caller=%08x\n",caller);
+        std::fprintf(out,"[build=B33] startup_movie_skipped caller=%08x\n",caller);
         done(ctx,0,0);return; // cdecl, caller pops the three arguments
     }
     __imp__sub_00241020(ctx,base);
@@ -310,7 +310,7 @@ struct FrameStats {
         const auto us=elapsed(start);
         if(!us||(count<60&&us<3000000))return;
         auto avg=[this](uint64_t v){return unsigned(v/count);};
-        std::fprintf(out,"[build=B32] perf swap=%u frames=%u fps_x10=%u frame_us=%u scene_submit_us=%u draw_us=%u display_us=%u wait_us=%u push_bytes=%u cached=%u\n",
+        std::fprintf(out,"[build=B33] perf swap=%u frames=%u fps_x10=%u frame_us=%u scene_submit_us=%u draw_us=%u display_us=%u wait_us=%u push_bytes=%u cached=%u\n",
             swap,count,unsigned(count*10000000ull/us),avg(us),avg(submission),avg(draw),avg(display),avg(wait),avg(bytes),cached);
         std::fflush(out);
         *this=FrameStats{};start=Clock::now();
@@ -323,6 +323,9 @@ bool flush_commands(uint8_t* base){
     if(used>gpu.scratch_bytes||used%4)stop("invalid_push_span",push,used);
     auto* words=reinterpret_cast<const uint32_t*>(x86_guest_span(base,gpu.scratch,gpu.scratch_bytes));
     const auto back=X86_MEM32(gpu.color[1]+4);
+#ifdef TCNYC_USE_GXM
+    presenter.front_end=!threads->mission_started;
+#endif
     const auto begin=Clock::now();
     bool decoded=presenter.decode(pages,gpu.width,gpu.height,back,words,used/4,frame_bytes==0);
     stats.draw+=FrameStats::elapsed(begin);
@@ -376,8 +379,12 @@ X86_FUNC(sub_002BECC0) {
     }
 #endif
     if(swap<5||swap%60==0||!decoded){
-        std::fprintf(out,"[build=B32] engine_swap=%u bytes=%u decoded=%u ui_quads=%u textured=%u skipped=%u triangles=%u\n",
-            swap,used,unsigned(decoded),presenter.quads,presenter.textured,presenter.skipped,presenter.triangles());
+        std::fprintf(out,"[build=B33] engine_swap=%u bytes=%u decoded=%u ui_quads=%u textured=%u skipped=%u triangles=%u skin_vertices=%u\n",
+            swap,used,unsigned(decoded),presenter.quads,presenter.textured,presenter.skipped,presenter.triangles(),presenter.skinned());
+#ifdef TCNYC_USE_GXM
+        const auto& engine=presenter.native();
+        std::fprintf(out,"[build=B33] gpu_draws=%u gpu_dropped=%u arena_bytes=%u\n",engine.calls,engine.dropped,engine.used());
+#endif
         std::fflush(out);
     }
     for(auto off:{4,8}){
@@ -404,7 +411,7 @@ int main(int argc,char** argv){
 #ifdef __vita__
     (void)argc; (void)argv;
     sceIoMkdir("ux0:data/TrueCrimeNYC",0777);
-    out=std::fopen("ux0:data/TrueCrimeNYC/boot-b32.log","w");
+    out=std::fopen("ux0:data/TrueCrimeNYC/boot-b33.log","w");
     if(!out)return 1;
     const char* path="ux0:data/TrueCrimeNYC/default.xbe";
 #else
@@ -413,7 +420,7 @@ int main(int argc,char** argv){
 #endif
     static char log_buffer[16384];
     if(out!=stderr)std::setvbuf(out,log_buffer,_IOFBF,sizeof log_buffer);
-    std::fprintf(out,"[build=B32] native_entry revision=b32-cpu-v1\n");
+    std::fprintf(out,"[build=B33] native_entry revision=b33-gxm-v1\n");
     std::fflush(out);
     int status=1;
     xbe_draw_radius_scale=.7f;
@@ -422,16 +429,23 @@ int main(int argc,char** argv){
 #ifdef __vita__
     const int before=scePowerGetArmClockFrequency();
     const int rc=before>0&&before<444?scePowerSetArmClockFrequency(444):0;
-    std::fprintf(out,"[build=B32] cpu_before_mhz=%d cpu_mhz=%d clock_rc=%08x\n",
+    std::fprintf(out,"[build=B33] cpu_before_mhz=%d cpu_mhz=%d clock_rc=%08x\n",
                  before,scePowerGetArmClockFrequency(),unsigned(rc));
     if(enabled("ux0:data/TrueCrimeNYC/dmr.enable")){
         const int rc=sceAppMgrGrowMemory(125u<<20,0);
-        std::fprintf(out,"[build=B32] optional_dmr rc=%08x\n",unsigned(rc));
+        std::fprintf(out,"[build=B33] optional_dmr rc=%08x\n",unsigned(rc));
     }
     SceKernelFreeMemorySizeInfo info{};info.size=sizeof info;
     if(sceKernelGetFreeMemorySize(&info)>=0)
-        std::fprintf(out,"[build=B32] free_user=%d free_cdram=%d\n",info.size_user,info.size_cdram);
+        std::fprintf(out,"[build=B33] free_user=%d free_cdram=%d\n",info.size_user,info.size_cdram);
+#ifdef TCNYC_USE_GXM
+    const bool native=!enabled("ux0:data/TrueCrimeNYC/cpu.enable")&&presenter.native().start();
+    sceKernelGetFreeMemorySize(&info);
+    std::fprintf(out,"[build=B33] renderer=%s free_cdram=%d free_user=%d\n",
+        native?"gxm_960x544":"cpu_fallback",info.size_cdram,info.size_user);
+#else
     if(enabled("ux0:data/TrueCrimeNYC/gxm-probe.enable"))tcnyc::vita::probe_gxm(out);
+#endif
     tcnyc::vita::BootStatus status_screen;
     status_screen.show(out,"Abrindo default.xbe",0,false);
 #endif
@@ -457,14 +471,14 @@ int main(int argc,char** argv){
             bool abort=false;
             try{X86_PUSH32(0);x86_icall(ctx,base,image.entry);}
             catch(const tcnyc::vita::ThreadExit& e){std::fprintf(out,"[bound=unknown] initial_thread_exit status=%08x\n",e.status);}
-            catch(const std::bad_alloc&){std::fprintf(out,"[build=B32] cause=initial_memory_exhausted\n");abort=true;}
+            catch(const std::bad_alloc&){std::fprintf(out,"[build=B33] cause=initial_memory_exhausted\n");abort=true;}
             catch(...){abort=true;}
             status=runtime.finish(abort)?2:(abort?2:3);threads=nullptr;active_image=nullptr;
-            std::fprintf(out,"[build=B32] pbus_shadow accesses=%u command_status=%08x\n",image.table().pbus_accesses,image.table().pbus_command_status);
-            std::fprintf(out,"[build=B32] interrupt_mask_shadow crtc_accesses=%u crtc=%08x timer_accesses=%u timer=%08x irq_delivery=0\n",image.table().crtc_accesses,image.table().crtc_interrupt_enable,image.table().timer_accesses,image.table().timer_interrupt_enable);
-            std::fprintf(out,"[build=B32] pci_identity_accesses=%u pci_config_accesses=%u\n",image.table().identity_accesses,image.table().pci_config_accesses);
-            std::fprintf(out,"[build=B32] pmc_accesses=%u enable=%08x irq_mask=%08x\n",image.table().pmc_accesses,image.table().pmc_enable,image.table().pmc_intr_en);
-            std::fprintf(out,"[build=B32] pll=%u timer_config=%u pfb=%u\n",image.table().pll_accesses,image.table().timer_config_accesses,image.table().pfb_accesses);
+            std::fprintf(out,"[build=B33] pbus_shadow accesses=%u command_status=%08x\n",image.table().pbus_accesses,image.table().pbus_command_status);
+            std::fprintf(out,"[build=B33] interrupt_mask_shadow crtc_accesses=%u crtc=%08x timer_accesses=%u timer=%08x irq_delivery=0\n",image.table().crtc_accesses,image.table().crtc_interrupt_enable,image.table().timer_accesses,image.table().timer_interrupt_enable);
+            std::fprintf(out,"[build=B33] pci_identity_accesses=%u pci_config_accesses=%u\n",image.table().identity_accesses,image.table().pci_config_accesses);
+            std::fprintf(out,"[build=B33] pmc_accesses=%u enable=%08x irq_mask=%08x\n",image.table().pmc_accesses,image.table().pmc_enable,image.table().pmc_intr_en);
+            std::fprintf(out,"[build=B33] pll=%u timer_config=%u pfb=%u\n",image.table().pll_accesses,image.table().timer_config_accesses,image.table().pfb_accesses);
             std::fprintf(out,"[bound=unknown] phase=bootstrap_end gameplay=not_validated status=%d\n",status);
         }
     }catch(const Stop& e){status=e.status;}

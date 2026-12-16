@@ -28,15 +28,19 @@ if(TCNYC_HOST_ENTRY)
 else()
   include("$ENV{VITASDK}/share/vita.cmake")
   option(TCNYC_USE_VITAGL "Use the experimental vitaGL presentation path" OFF)
+  option(TCNYC_USE_GXM "Native 960x544 GPU renderer using libvita2d" ON)
   if(TCNYC_USE_VITAGL)
     target_compile_definitions(tcnyc_entry_checkpoint PRIVATE TCNYC_USE_VITAGL=1)
     target_link_libraries(tcnyc_entry_checkpoint PRIVATE vitaGL SceLibKernel_stub SceAppUtil_stub
       mathneon SceCommonDialog_stub SceSysmodule_stub zip z vitashark SceShaccCgExt
       taihen_stub SceShaccCg_stub SceKernelDmacMgr_stub)
+  elseif(TCNYC_USE_GXM)
+    target_compile_definitions(tcnyc_entry_checkpoint PRIVATE TCNYC_USE_GXM=1)
+    target_link_libraries(tcnyc_entry_checkpoint PRIVATE vita2d SceCommonDialog_stub SceSysmodule_stub)
   endif()
   target_link_libraries(tcnyc_entry_checkpoint PRIVATE SceIofilemgr_stub SceKernelThreadMgr_stub SceAppMgr_stub SceDisplay_stub SceSysmem_stub SceGxm_stub ScePower_stub SceCtrl_stub m)
   vita_create_self(entry-checkpoint.self tcnyc_entry_checkpoint)
   # Generated from the user's local XBE. Keep this build outside the checkout.
-  vita_create_vpk(TCNYC-B32.vpk TCNYC0030 entry-checkpoint.self
-    VERSION 00.32 NAME "TCNYC Boot B32")
+  vita_create_vpk(TCNYC-B33.vpk TCNYC0030 entry-checkpoint.self
+    VERSION 00.33 NAME "TCNYC Boot B33")
 endif()

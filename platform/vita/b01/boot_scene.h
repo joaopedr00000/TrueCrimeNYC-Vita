@@ -5,30 +5,59 @@
 #include <array>
 #include <cmath>
 #include <vector>
+#include "boot_gxm.h"
 
 namespace tcnyc::vita {
 // Low-resolution fallback for the NTSC packed world meshes. The static
 // world pass supplies a row-major object-to-clip matrix in c188..c191.
-// Other declarations, skinning, secondary passes and shaders are separate.
+// The second stream of 0x1432 contains four relative palette rows and weights.
 class BootScene {
     static constexpr int width=192,height=144;
     struct V {float x,y,q,u,v;};
     std::array<V,2> prev_{};
     unsigned run_=0;
     uint32_t vertex_=0,format_=0,constant_=0;
-    std::array<float,16> matrix_{};
+    std::array<float,192*4> constants_{};
+    uint32_t indices_=0,weights_=0,index_fmt_=0,weight_fmt_=0;
+    const float* matrix()const{return constants_.data()+188*4;}
+    struct Point {float x,y,z,u,v;};
+    Point unpack(const uint8_t* p,const uint8_t* skin)const{
+        int16_t uv[2];
+        std::memcpy(uv,p+(skin?16:10),4);
+        Point v{0,0,0,uv[0]/32767.f,uv[1]/32767.f};
+        if(!skin){
+            int16_t xyz[3];std::memcpy(xyz,p,6);
+            v.x=xyz[0]/32767.f;v.y=xyz[1]/32767.f;v.z=xyz[2]/32767.f;
+            return v;
+        }
+        float xyz[3];std::memcpy(xyz,p,12);
+        int16_t rows[4];std::memcpy(rows,skin,8);
+        // ARL v3 indexes c[a0+96..98]. v4 is a normalized byte vector.
+        for(int k=0;k<4;++k){
+            if(!skin[8+k])continue;
+            int row=96+rows[k];
+            if(row<0||row>189)continue;
+            const float w=skin[8+k]/255.f;
+            const float* b=constants_.data()+row*4;
+            auto dot=[&](int j){return xyz[0]*b[j]+xyz[1]*b[j+1]+xyz[2]*b[j+2]+b[j+3];};
+            v.x+=w*dot(0);v.y+=w*dot(4);v.z+=w*dot(8);
+        }
+        return v;
+    }
+#ifdef TCNYC_USE_GXM
+    std::array<Point,2> tail_{};
+#endif
     std::vector<float> depth_;
     std::vector<uint32_t> color_;
-    V project(const uint8_t* p)const{
-        int16_t xyz[3],uv[2];
-        std::memcpy(xyz,p,6);std::memcpy(uv,p+10,4);
-        const float x=xyz[0]/32767.f,y=xyz[1]/32767.f,z=xyz[2]/32767.f;
+    V project(const Point& v)const{
+        const float x=v.x,y=v.y,z=v.z;
+        const auto* matrix_=matrix();
         auto dot=[&](int i){return x*matrix_[i]+y*matrix_[i+1]+z*matrix_[i+2]+matrix_[i+3];};
         float w=dot(12);
         if(!(w>0.005f&&w<1e5f))return {};
         const float q=1/w;
         return {(1+dot(0)*q)*(width/2),(1-dot(4)*q)*(height/2),q,
-                uv[0]*(q/32767.f),uv[1]*(q/32767.f)};
+                v.u*q,v.v*q};
     }
     template<class Texture>
     void triangle(const V& a,const V& b,const V& c,const Texture& tex){
@@ -66,34 +95,67 @@ class BootScene {
         }
     }
 public:
-    unsigned triangles=0;
+#ifdef TCNYC_USE_GXM
+    NativeScene native;
+#endif
+    unsigned triangles=0,skinned=0;
     void begin(){
+        triangles=skinned=run_=0;
+#ifdef TCNYC_USE_GXM
+        if(native.active())return;
+#endif
         color_.assign(width*height,0xff000000u);
         depth_.assign(width*height,0);
-        triangles=run_=0;
     }
     void reset_strip(){run_=0;}
     void state(uint32_t m,uint32_t value){
         if(m==0x1720)vertex_=value;
+        if(m==0x172c)indices_=value;
+        if(m==0x1730)weights_=value;
+        if(m==0x176c)index_fmt_=value;
+        if(m==0x1770)weight_fmt_=value;
         if(m==0x1760)format_=value;
         if(m==0x1ea4)constant_=(value&255)*4;
     }
     void constants(const uint32_t* data,uint32_t count){
-        const auto first=std::max(188u*4,constant_);
+        const auto first=constant_;
         const auto end=std::min(192u*4,constant_+count);
-        if(first<end)std::memcpy(matrix_.data()+(first-188*4),data+(first-constant_),4*(end-first));
+        if(first<end)std::memcpy(constants_.data()+first,data+(first-constant_),4*(end-first));
         constant_+=count;
     }
     template<class Texture>
     void arrays(vita_guest::PageTable& pages,uint32_t value,const Texture& tex){
-        if((format_&0xffff)!=0x0e31||!tex.src||!tex.blocks)return;
-        const unsigned start=value&0xffffff,n=1+(value>>24);
-        const auto address=uint64_t(vertex_)+14*start;
-        if(address+14*n>192u<<20)return;
-        auto* p=pages.span(0x80000000u+uint32_t(address),14*n);
-        if(!p){run_=0;return;}
+        const bool animated=(format_&0xffff)==0x1432;
+        if((!animated&&(format_&0xffff)!=0xe31)||!tex.src||!tex.world()){run_=0;return;}
+        const unsigned start=value&0xffffff,n=1+(value>>24),stride=animated?20:14;
+        auto stream=[&](uint32_t va,unsigned step)->const uint8_t*{
+            const uint64_t address=uint64_t(va)+step*start;
+            if(address+step*n>(192u<<20))return nullptr;
+            return pages.span(0x80000000u+uint32_t(address),step*n);
+        };
+        auto* p=stream(vertex_,stride);
+        const auto* skin=animated?stream(indices_,12):nullptr;
+        if(!p||(animated&&(!skin||weights_!=indices_+8||(index_fmt_&65535)!=0xc45||
+                          (weight_fmt_&65535)!=0xc44))){run_=0;return;}
+        if(animated)skinned+=n;
+#ifdef TCNYC_USE_GXM
+        if(native.active()){
+            const auto prefix=std::min(run_,2u);
+            auto point=[&](unsigned i){
+                if(i<prefix)return tail_[2-prefix+i];
+                const auto j=i-prefix;
+                return unpack(p+j*stride,skin?skin+12*j:nullptr);
+            };
+            native.strip(tex,matrix(),n+prefix,point);
+            if(n+prefix>2)triangles+=n+prefix-2;
+            const auto last=point(prefix+n-1);
+            if(prefix+n>=2)tail_[0]=point(prefix+n-2);
+            tail_[1]=last;run_+=n;
+            return;
+        }
+#endif
         for(unsigned i=0;i<n;++i){
-            const auto v=project(p+i*14);
+            const auto v=project(unpack(p+i*stride,skin?skin+12*i:nullptr));
             if(run_>=2)triangle(prev_[0],prev_[1],v,tex);
             prev_[0]=prev_[1];prev_[1]=v;++run_;
         }

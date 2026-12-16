@@ -280,7 +280,7 @@ class BootThreads {
                 x86_icall(ctx,base,w.system?w.system:w.start);
             }catch(const ThreadExit& e){std::fprintf(log_,"[bound=unknown] thread_exit id=%x status=%08x\n",id(w.index),e.status);}
             catch(const std::bad_alloc&){
-                std::fprintf(log_,"[build=B32] cause=worker_memory_exhausted backing=%u\n",physical_used_);
+                std::fprintf(log_,"[build=B33] cause=worker_memory_exhausted backing=%u\n",physical_used_);
                 checkpoint(true);w.result=2;stopping_.store(true,std::memory_order_release);
             }
             catch(...){w.result=2;stopping_.store(true,std::memory_order_release);}
@@ -298,7 +298,7 @@ class BootThreads {
         const int mask=extended?(SCE_KERNEL_CPU_MASK_USER_ALL|SCE_KERNEL_CPU_MASK_SYSTEM):0;
         w.native=sceKernelCreateThread("tcnyc_guest",native_entry,0x10000100,1024*1024,0,mask,nullptr);
         if(extended){
-            std::fprintf(log_,"[build=B32] optional_core4 create=%08x\n",unsigned(w.native));
+            std::fprintf(log_,"[build=B33] optional_core4 create=%08x\n",unsigned(w.native));
             if(w.native<0)w.native=sceKernelCreateThread("tcnyc_guest",native_entry,0x10000100,1024*1024,0,0,nullptr);
         }
         if(w.native<0)return false;
@@ -346,7 +346,7 @@ public:
     unsigned run_apcs(X86Context& ctx){
         if(*x86_guest_span(base_,ctx.fs_base+0x24,1))return 0;
         const unsigned n=pending(ctx).drain(ctx,base_);
-        if(n&&reads_<=48){std::fprintf(log_,"[build=B32] apc_delivered count=%u owner=%08x\n",n,ctx.fs_base);checkpoint();}
+        if(n&&reads_<=48){std::fprintf(log_,"[build=B33] apc_delivered count=%u owner=%08x\n",n,ctx.fs_base);checkpoint();}
         return n;
     }
     uint32_t allocate_contiguous(uint32_t n){return alloc_contiguous(n,0,0xffffffffu,4096);}
@@ -397,7 +397,7 @@ public:
             uint32_t body=0;
             const auto status=pages().span(dest,4)?objects_.reference(h,type,read(ctx.fs_base+0x28),body):0xc0000005u;
             if(!status)write(dest,body);
-            if(status||++references_<=8)std::fprintf(log_,"[build=B32] object_reference handle=%08x type=%08x body=%08x status=%08x\n",h,type,body,status);
+            if(status||++references_<=8)std::fprintf(log_,"[build=B33] object_reference handle=%08x type=%08x body=%08x status=%08x\n",h,type,body,status);
             checkpoint();ret(status,3);return true;
         }
         if(ord==250){
@@ -587,7 +587,7 @@ public:
                     status=files_.info(handle,34,x86_guest_span(base_,a(1),56),56,count);
                     files_.close(handle);
                 }
-                std::fprintf(log_,"[build=B32] query_attributes path=%s root=%08x status=%08x\n",name.c_str(),root,status);
+                std::fprintf(log_,"[build=B33] query_attributes path=%s root=%08x status=%08x\n",name.c_str(),root,status);
                 ret(status,2);return true;
             }
             if(!status&&!objects_.add(base_,handle,BootObjects::file_type)){
@@ -597,11 +597,11 @@ public:
             if(iosb){write(iosb,status);write(iosb+4,status?0:(created?2:1));}
             if(!status&&!mission_started&&BootFiles::is_mission(resolved)){
                 mission_started=true;
-                std::fprintf(log_,"[build=B32] mission_open file=%s background_cache=off\n",files_.basename_for(handle));
+                std::fprintf(log_,"[build=B33] mission_open file=%s background_cache=off\n",files_.basename_for(handle));
                 checkpoint(true);
             }
             if(++opens_<=48||opens_%128==0||(status&&status!=0xc0000034u)){
-                std::fprintf(log_,"[build=B32] open=%u path=%s status=%08x\n",opens_,name.c_str(),status);
+                std::fprintf(log_,"[build=B33] open=%u path=%s status=%08x\n",opens_,name.c_str(),status);
                 checkpoint();
             }
             ret(status,ord==202?6:9);return true;
@@ -639,7 +639,7 @@ public:
                 if(progress)progress->progress(files_.basename_for(h),reads_,read_bytes_,now_us()-started_);
 #endif
                 if(large){
-                    std::fprintf(log_,"[build=B32] read_begin file=%s dst=%08x offset=%u bytes=%u elapsed_ms=%u\n",
+                    std::fprintf(log_,"[build=B33] read_begin file=%s dst=%08x offset=%u bytes=%u elapsed_ms=%u\n",
                                  files_.basename_for(h),a(5),unsigned(offset),n,unsigned((now_us()-started_)/1000));
                     checkpoint(true);
                 }
@@ -651,7 +651,7 @@ public:
             if(ev)write(ev->body+4,1);
             if(apc&&!status){
                 pending(ctx).queue(apc,context,iosb);
-                if(reads_<=48)std::fprintf(log_,"[build=B32] io_apc_queued bytes=%u routine=%08x context=%08x owner=%08x\n",done,apc,context,ctx.fs_base);
+                if(reads_<=48)std::fprintf(log_,"[build=B33] io_apc_queued bytes=%u routine=%08x context=%08x owner=%08x\n",done,apc,context,ctx.fs_base);
             }
             if(large||status||ord==236||reads_<=48||reads_%64==0)std::fprintf(log_,"[bound=unknown] file_%s bytes=%u done=%u status=%08x\n",ord==236?"write":"read",n,done,status);
             checkpoint(large||status);
