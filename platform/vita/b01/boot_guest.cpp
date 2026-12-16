@@ -15,6 +15,7 @@
 namespace {
 FILE* out=stderr;
 tcnyc::vita::BootThreads* threads=nullptr;
+tcnyc::vita::BootImage* active_image=nullptr;
 struct Stop {int status;};
 #ifdef __vita__
 // Optional original-asset preview, not an engine frame. The asset is prepared
@@ -83,6 +84,10 @@ void x86_kernel(X86Context& ctx,uint8_t* base,uint32_t ordinal){
     auto* t=reinterpret_cast<vita_guest::PageTable*>(base);
     if(auto* p=t->span(ctx.esp,4))std::memcpy(&ret,p,4);
     if(ordinal==301){std::fprintf(out,"[build=B19] dispatch ordinal=301 guest=%08x\n",ret);std::fflush(out);}
+    if(active_image&&(ordinal==327||ordinal==328)){
+        uint32_t header=0;std::memcpy(&header,x86_guest_span(base,ctx.esp+4,4),4);
+        ctx.eax=active_image->section_change(header,ordinal==327,out);ctx.esp+=8;return;
+    }
     if(threads && threads->dispatch(ctx,ordinal))return;
     stop("kernel_export_unimplemented",ret,ordinal);
 }
@@ -111,7 +116,7 @@ int main(int argc,char** argv){
     if(argc!=2){std::fprintf(stderr,"usage: boot_guest /path/to/default.xbe\n");return 1;}
     const char* path=argv[1];
 #endif
-    std::fprintf(out,"[build=B19] native_entry revision=b19-writable-partitions-v1\n");
+    std::fprintf(out,"[build=B19] native_entry revision=b19-writable-partitions-sections-v2\n");
     std::fflush(out);
     int status=1;
 #ifdef __vita__
@@ -128,13 +133,13 @@ int main(int argc,char** argv){
                 image.title,image.entry,image.preload_count,image.import_count);
             std::fflush(out);
             X86Context ctx{};auto* base=image.base();ctx.esp=image.stack_top;
-            tcnyc::vita::BootThreads runtime;runtime.set_game_path(path);threads=&runtime;
+            tcnyc::vita::BootThreads runtime;runtime.set_game_path(path);threads=&runtime;active_image=&image;
             if(!runtime.init(base,out,ctx,image.stack_top,image.stack_top-0xd0001000u))throw Stop{2};
             bool abort=false;
             try{X86_PUSH32(0);x86_icall(ctx,base,image.entry);}
             catch(const tcnyc::vita::ThreadExit& e){std::fprintf(out,"[bound=unknown] initial_thread_exit status=%08x\n",e.status);}
             catch(...){abort=true;}
-            status=runtime.finish(abort)?2:(abort?2:3);threads=nullptr;
+            status=runtime.finish(abort)?2:(abort?2:3);threads=nullptr;active_image=nullptr;
             std::fprintf(out,"[bound=unknown] phase=bootstrap_end gameplay=not_validated status=%d\n",status);
         }
     }catch(const Stop& e){status=e.status;}
