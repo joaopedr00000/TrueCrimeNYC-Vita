@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Synthetic test. Requires no guest executable or external data.
 #include "boot_dispatch.h"
+#include "boot_audio.h"
 #include "boot_files.h"
 #include <unistd.h>
 #include "boot_present.h"
@@ -24,6 +25,24 @@ void x86_icall(X86Context& ctx,uint8_t* base,uint32_t fn){
     ++calls;ctx.eax=0;
 }
 int main(){
+    // Synthetic version 3 bank with one constant 16 kHz mono IMA block.
+    BootAudio sfx;
+    FILE* db=std::tmpfile();FILE* wb=std::tmpfile();
+    assert(db&&wb);
+    const uint32_t table[]={1,0,0x1234,4,0x00636261};
+    uint32_t wave[35]={0x444e4257,3,40,40,80,24,0,0,104,36,0,1};
+    wave[16]=24;wave[21]=(16000u<<5)|5;wave[23]=36;wave[26]=2000;
+    assert(std::fwrite(table,sizeof table,1,db)==1&&std::fwrite(wave,sizeof wave,1,wb)==1);
+    std::rewind(db);std::rewind(wb);
+    assert(sfx.load(db,wb)&&sfx.count()==1);
+    std::fclose(db);std::fclose(wb);
+    int16_t samples[512]{};
+    assert(!sfx.event(0x9876)&&!sfx.play(1)&&!sfx.mix(samples,256));
+    assert(sfx.event(0x1234)&&sfx.mix(samples,256));
+    for(unsigned i=0;i<512;++i)assert(samples[i]==(i<384?1000:0));
+    assert(!sfx.mix(samples,256));
+    for(unsigned i=0;i<32;++i)assert(sfx.play(0));
+    assert(!sfx.play(0)&&sfx.mix(samples,256)&&samples[0]==6000);
     assert(BootPad::axis(0)==-32768&&BootPad::axis(255)==32767);
     for(int i=117;i<=138;++i)assert(BootPad::axis(i)==0);
     assert(TextureRanges::lanes(4096,64,3)==1);
@@ -234,5 +253,5 @@ int main(){
     files.release_cache();
     assert(!files.cached_bytes());
     assert(files.close(h));std::remove(path.c_str());rmdir(temp);
-    std::puts("B38 scene cache, streaming, object lifetime, APC queue, texture, split batch and SHA tests passed");
+    std::puts("B39 scene cache, streaming, object lifetime, APC queue, texture, split batch and SHA tests passed");
 }
