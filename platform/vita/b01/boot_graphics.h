@@ -90,7 +90,7 @@ public:
     bool initialize(FILE* log){
         SceGxmInitializeParams p{};p.displayQueueMaxPendingCount=1;p.displayQueueCallback=callback;
         p.displayQueueCallbackDataSize=sizeof(void*);p.parameterBufferSize=SCE_GXM_DEFAULT_PARAMETER_BUFFER_SIZE;
-        int rc=sceGxmInitialize(&p);std::fprintf(log,"[build=B34] gxm_initialize rc=%d\n",rc);
+        int rc=sceGxmInitialize(&p);std::fprintf(log,"[build=B35] gxm_initialize rc=%d\n",rc);
         if(rc<0)return false;
         initialized_=true;
         unsigned offset=0;
@@ -104,10 +104,10 @@ public:
         c.vertexRingBufferMem=vertex_.ptr;c.vertexRingBufferMemSize=SCE_GXM_DEFAULT_VERTEX_RING_BUFFER_SIZE;
         c.fragmentRingBufferMem=fragment_.ptr;c.fragmentRingBufferMemSize=SCE_GXM_DEFAULT_FRAGMENT_RING_BUFFER_SIZE;
         c.fragmentUsseRingBufferMem=usse_.ptr;c.fragmentUsseRingBufferMemSize=SCE_GXM_DEFAULT_FRAGMENT_USSE_RING_BUFFER_SIZE;c.fragmentUsseRingBufferOffset=offset;
-        rc=sceGxmCreateContext(&c,&context_);std::fprintf(log,"[build=B34] gxm_context rc=%d\n",rc);
+        rc=sceGxmCreateContext(&c,&context_);std::fprintf(log,"[build=B35] gxm_context rc=%d\n",rc);
         if(rc<0)return false;
         SceGxmRenderTargetParams rt{};rt.width=960;rt.height=544;rt.scenesPerFrame=1;rt.multisampleMode=SCE_GXM_MULTISAMPLE_NONE;rt.driverMemBlock=-1;
-        rc=sceGxmCreateRenderTarget(&rt,&target_);std::fprintf(log,"[build=B34] gxm_render_target rc=%d\n",rc);
+        rc=sceGxmCreateRenderTarget(&rt,&target_);std::fprintf(log,"[build=B35] gxm_render_target rc=%d\n",rc);
         if(rc<0)return false;
         for(size_t i=0;i<color_.size();++i){
             if(!color_[i].init(960*544*4,true))return false;
@@ -115,7 +115,7 @@ public:
             if(rc<0||sceGxmSyncObjectCreate(&sync_[i])<0)return false;
         }
         if(!texture_.init(TextureArena::budget,true))return false;
-        std::fprintf(log,"[build=B34] gxm_surfaces=2 size=960x544 texture_slots=%u texture_budget=%u\n",TextureArena::capacity,TextureArena::budget);
+        std::fprintf(log,"[build=B35] gxm_surfaces=2 size=960x544 texture_slots=%u texture_budget=%u\n",TextureArena::capacity,TextureArena::budget);
         return true;
     }
     bool upload_linear(const uint32_t* src,size_t pixels,uint32_t width,uint32_t height,uint32_t pitch,bool opaque){
@@ -134,10 +134,10 @@ public:
     bool empty_scene(FILE* log){
         // Real command submission, but intentionally no draw or visible frame.
         int rc=sceGxmBeginScene(context_,0,target_,nullptr,nullptr,sync_[0],&surface_[0],nullptr);
-        std::fprintf(log,"[build=B34] gxm_begin_empty_scene rc=%d\n",rc);
+        std::fprintf(log,"[build=B35] gxm_begin_empty_scene rc=%d\n",rc);
         if(rc<0)return false;
         rc=sceGxmEndScene(context_,nullptr,nullptr);sceGxmFinish(context_);
-        std::fprintf(log,"[build=B34] gxm_end_empty_scene rc=%d engine_frame=0\n",rc);
+        std::fprintf(log,"[build=B35] gxm_end_empty_scene rc=%d engine_frame=0\n",rc);
         return rc>=0;
     }
 };
@@ -148,7 +148,7 @@ inline void probe_gxm(FILE* log){
     const bool initialized=gpu.initialize(log);
     const bool texture=initialized&&gpu.upload_linear(pixels,4,2,2,2,false);
     const bool scene=initialized&&gpu.empty_scene(log);
-    std::fprintf(log,"[build=B34] gxm_probe initialized=%u texture=%u scene=%u engine_frame=0\n",unsigned(initialized),unsigned(texture),unsigned(scene));std::fflush(log);
+    std::fprintf(log,"[build=B35] gxm_probe initialized=%u texture=%u scene=%u engine_frame=0\n",unsigned(initialized),unsigned(texture),unsigned(scene));std::fflush(log);
 }
 } // namespace tcnyc::vita
 #endif
