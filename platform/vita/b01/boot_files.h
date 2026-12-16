@@ -17,7 +17,7 @@
 #endif
 namespace tcnyc::vita {
 class BootFiles {
-    struct File {FILE* fp=nullptr;std::string path;uint64_t size=0,pos=0;bool used=false,dir=false;};
+    struct File {FILE* fp=nullptr;std::string path;uint64_t size=0,pos=0;bool used=false,dir=false,writable=false,readable=false,append_only=false,partition=false;};
     std::array<File,64> files_{};
     std::string root_;
     struct Link {std::string name,target;};
@@ -137,7 +137,7 @@ public:
         return 0xc0000034u;
     }
     bool close(uint32_t h){auto* f=file(h);if(!f)return false;if(f->fp)std::fclose(f->fp);*f=File{};return true;}
-    // Only extracted disc files and existing sandboxed partitions. Never map a guest
+    // Disc is read-only; file writes confined to sandboxed partition handles. Never map a guest
     // path to a raw Vita device or arbitrary host path.
     uint32_t open(std::string name,uint32_t root_handle,uint32_t access,uint32_t options,uint32_t disposition,uint32_t& handle,std::string& resolved,bool& created){
         created=false;
@@ -159,13 +159,18 @@ public:
             }
         }
         const auto partition_prefix=root_+"/partitions/";
-        const bool partition=current.compare(0,partition_prefix.size(),partition_prefix)==0;
-        const bool create_dir=partition&&(options&1u)&&(disposition==2||disposition==3);
-        // Directory handles may request FILE_ADD_FILE/FILE_ADD_SUBDIRECTORY.
-        // Grant that request only in the sandbox; file writes are still denied.
-        const bool partition_directory=partition&&(options&1u);
-        if((!partition_directory&&((access&0x40000000u)||(access&2u)))||(options&0x1000u)||(disposition!=1&&disposition!=3&&!create_dir))return 0xc0000022u;
-        size_t pos=0;
+        // Root handles carry the original mount's authority. A disc path
+        // named "partitions" must never grant writable partition access.
+        const bool partition=root_handle?file(root_handle)->partition:
+            up.rfind("/DEVICE/HARDDISK0/PARTITION",0)==0;
+        const bool want_dir=(options&1u)!=0;
+        const bool write_access=(access&(0x40000000u|0x10000000u|2u|4u))!=0;
+        const bool read_access=(access&(0x80000000u|0x10000000u|1u))!=0;
+        const bool append_only=(access&4u)&&!(access&(0x40000000u|0x10000000u|2u));
+        const bool can_create=partition&&(disposition==0||disposition==2||disposition==3||disposition==5);
+        if(disposition>5||(options&0x1000u)||(!partition&&(write_access||(disposition!=1&&disposition!=3))))return 0xc0000022u;
+        if(partition&&current.compare(0,partition_prefix.size(),partition_prefix)!=0)return 0xc0000022u;
+        size_t pos=0;bool missing=false;
         while(pos<rest.size()){
             auto end=rest.find('/',pos);if(end==std::string::npos)end=rest.size();
             auto part=rest.substr(pos,end-pos);pos=end+1;if(part.empty()||part==".")continue;
@@ -173,28 +178,60 @@ public:
             auto next=match(current,part);
             if(next.empty()){
                 resolved=current+"/"+part;
-                if(!create_dir||pos<rest.size()||!ensure_dir(resolved))return 0xc0000034u;
-                next=resolved;created=true;
-            }else if(create_dir&&disposition==2&&pos>=rest.size())return 0xc0000035u;
+                if(!can_create||pos<rest.size()||(!want_dir&&!write_access))return 0xc0000034u;
+#ifndef __vita__
+                struct stat st{};if(lstat(resolved.c_str(),&st)==0)return 0xc0000022u;
+#endif
+                next=resolved;missing=true;
+            }
             current=std::move(next);
         }
         resolved=current;
         uint64_t size=0;bool dir=false;
-        if(!stat_path(current,size,dir))return 0xc0000034u;
-        if((options&1u)&&!dir)return 0xc0000103u;
+        if(!missing&&!stat_path(current,size,dir))return 0xc0000034u;
+        if(!missing&&disposition==2)return 0xc0000035u;
+        if(!missing&&want_dir&&!dir)return 0xc0000103u;
         if((options&0x40u)&&dir)return 0xc00000bau;
         for(size_t i=0;i<files_.size();++i){
             auto& f=files_[i];if(f.used)continue;
-            FILE* fp=dir?nullptr:std::fopen(current.c_str(),"rb");
+            if(missing&&want_dir){if(!ensure_dir(current))return 0xc0000022u;dir=true;}
+            const bool truncate=!dir&&(disposition==0||disposition==4||disposition==5);
+            if(truncate&&!write_access)return 0xc0000022u;
+            FILE* fp=dir?nullptr:std::fopen(current.c_str(),missing||truncate?"w+b":write_access?"r+b":"rb");
             if(!dir&&!fp)return 0xc0000022u;
-            f.path=current;f.size=size;f.fp=fp;f.dir=dir;f.used=true;f.pos=0;
+            created=missing;
+            f.path=current;f.size=truncate||missing?0:size;f.fp=fp;f.dir=dir;f.used=true;f.pos=0;
+            f.partition=partition;f.writable=partition&&write_access&&!dir;f.readable=read_access;f.append_only=append_only;
             handle=handle_base+uint32_t(i)*4;return 0;
         }
         return 0xc0000017u;
     }
+    uint32_t write_file(uint32_t h,const uint8_t* src,uint32_t bytes,bool explicit_offset,uint64_t offset,uint32_t& done){
+        done=0;auto* f=file(h);if(!f||!f->fp)return 0xc0000008u;
+        if(!f->writable)return 0xc0000022u;
+        if(f->append_only||(explicit_offset&&offset==UINT64_MAX))offset=f->size;
+        else if(!explicit_offset||offset==UINT64_MAX-1)offset=f->pos;
+        if(offset>0x7fffffffull||bytes>0x7fffffffull-offset)return 0xc000000du;
+        if(std::fseek(f->fp,static_cast<long>(offset),SEEK_SET))return 0xc0000185u;
+        std::clearerr(f->fp);
+        if(bytes)done=static_cast<uint32_t>(std::fwrite(src,1,bytes,f->fp));
+        f->pos=offset+done;if(f->pos>f->size)f->size=f->pos;
+        if(done!=bytes||std::fflush(f->fp)!=0)return 0xc000007fu;
+        return 0;
+    }
+    uint32_t flush(uint32_t h){
+        auto* f=file(h);if(!f)return 0xc0000008u;
+        return f->fp&&f->writable&&std::fflush(f->fp)!=0?0xc000007fu:0;
+    }
+    uint32_t set_position(uint32_t h,uint64_t pos){
+        auto* f=file(h);if(!f||!f->fp)return 0xc0000008u;
+        if(pos>0x7fffffffull)return 0xc000000du;
+        f->pos=pos;return 0;
+    }
     uint32_t read(uint32_t h,uint8_t* dst,uint32_t bytes,bool explicit_offset,uint64_t offset,uint32_t& done){
         done=0;auto* f=file(h);if(!f||!f->fp)return 0xc0000008u;
-        if(!explicit_offset)offset=f->pos;
+        if(!f->readable)return 0xc0000022u;
+        if(!explicit_offset||offset==UINT64_MAX-1)offset=f->pos;
         if(offset>0x7fffffffull)return 0xc000000du; // bounded stdio seek on ARM
         if(std::fseek(f->fp,static_cast<long>(offset),SEEK_SET))return 0xc0000185u;
         std::clearerr(f->fp);
