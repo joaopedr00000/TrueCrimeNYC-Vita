@@ -7,6 +7,8 @@
 #include <cstdio>
 #include <cstring>
 #include <algorithm>
+#include <chrono>
+#include <limits>
 #ifdef __vita__
 #include <psp2/kernel/threadmgr.h>
 #else
@@ -37,6 +39,47 @@ class BootThreads {
     uint8_t* base_=nullptr; FILE* log_=nullptr;
     std::atomic_flag gate_=ATOMIC_FLAG_INIT;
     std::atomic<bool> stopping_{false};
+    struct Timer {uint32_t address=0,dpc=0,period_ms=0;uint64_t due_us=0;bool armed=false;};
+    std::array<Timer,64> timers_{};
+    bool pumping_=false;
+    static uint64_t now_us(){
+#ifdef __vita__
+        return static_cast<uint64_t>(sceKernelGetSystemTimeWide());
+#else
+        return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+#endif
+    }
+    Timer* timer(uint32_t addr,bool create){
+        Timer* empty=nullptr;
+        for(auto& t:timers_){if(t.address==addr)return &t;if(!t.address&&!empty)empty=&t;}
+        if(create&&empty){empty->address=addr;return empty;}return nullptr;
+    }
+    // Cooperative delivery at kernel safe points: no asynchronous guest writes.
+    // The existing bootstrap serializes guest execution. A timer cannot fire
+    // while guest code never yields; full dispatcher integration is still needed.
+    bool pump(X86Context& ctx){
+        if(pumping_)return true;
+        pumping_=true;
+        struct Reset{bool& v;~Reset(){v=false;}} reset{pumping_};
+        const auto now=now_us();
+        for(auto& t:timers_){
+            if(!t.armed||t.due_us>now)continue;
+            if(t.period_ms)t.due_us=now+uint64_t(t.period_ms)*1000;
+            else{t.armed=false;auto* p=x86_guest_span(base_,t.address,0x28);p[3]=0;}
+            write(t.address+4,1);
+            if(t.dpc){
+                const uint32_t d=t.dpc,fn=read(d+0xc),arg=read(d+0x10);
+                if(!fn)return false;
+                X86Context call=ctx;auto* base=base_;
+                // Preserve caller registers; callback arguments are stdcall.
+                // Reuse the guest stack below the current frame.
+                auto push=[&](uint32_t v){call.esp-=4;write(call.esp,v);};
+                push(0);push(0);push(arg);push(d);push(0);
+                x86_icall(call,base,fn);
+            }
+        }
+        return true;
+    }
     // Guest shutdown notification list, ordered by signed priority.
     static constexpr uint32_t shutdown_head=0x80000300u;
     static uint32_t handle(uint32_t i){return 0x100u+4*i;}
@@ -119,6 +162,7 @@ public:
         return result;
     }
     bool dispatch(X86Context& ctx,uint32_t ord){
+        if(!pump(ctx))return false;
         auto a=[&](uint32_t i){return read(ctx.esp+4+4*i);};
         auto ret=[&](uint32_t value,uint32_t count){ctx.eax=value;ctx.esp+=4+4*count;};
         if(ord==255||ord==254){
@@ -167,11 +211,38 @@ public:
             std::fprintf(log_,"[bound=unknown] dpc_initialized addr=%08x routine=%08x context=%08x\n",d,routine,context);std::fflush(log_);
             ret(0,3);return true;
         }
+        if(ord==149||ord==150||ord==97){
+            const uint32_t address=a(0);
+            auto* p=x86_guest_span(base_,address,0x28);
+            if(!address||(p[0]!=8&&p[0]!=9))return false;
+            Timer* t=timer(address,ord!=97);
+            if(ord==97){
+                const bool was=t&&t->armed;
+                if(t)t->armed=false;
+                p[3]=0;ret(was?1:0,1);return true;
+            }
+            if(!t)return false;
+            const uint64_t raw=uint64_t(a(1))|(uint64_t(a(2))<<32);
+            const int64_t interval=static_cast<int64_t>(raw);
+            // Relative NT time is in 100 ns units. Positive absolute
+            // FILETIME requires wall-clock translation; do not fake it.
+            if(interval>0)return false;
+            const uint64_t delta=(uint64_t(0)-raw)/10;
+            const uint64_t now=now_us();
+            if(delta>std::numeric_limits<uint64_t>::max()-now)return false;
+            const uint32_t period=ord==150?a(3):0,dpc=a(ord==150?4:3);
+            if(period>0x7fffffffu)return false;
+            if(dpc){auto* d=x86_guest_span(base_,dpc,0x1c);if(d[0]!=19)return false;}
+            const bool was=t->armed;t->armed=true;t->due_us=now+delta;t->period_ms=period;t->dpc=dpc;
+            p[3]=1;write(address+4,0);write(address+0x20,dpc);write(address+0x24,period);
+            std::fprintf(log_,"[bound=unknown] timer_armed addr=%08x delay_us=%llu period_ms=%u dpc=%08x\n",address,static_cast<unsigned long long>(delta),period,dpc);std::fflush(log_);
+            ret(was?1:0,ord==150?5:4);return true;
+        }
         if(ord==113){
             const uint32_t t=a(0),kind=a(1);
             if(kind>1)return false;
             auto* p=x86_guest_span(base_,t,0x28);
-            if((p[0]==8||p[0]==9)&&p[3])return false; // no active timer cancellation yet
+            if(auto* old=timer(t,false)){old->armed=false;old->address=0;}
             std::memset(p,0,0x28);p[0]=uint8_t(8+kind);p[2]=10;
             write(t+8,t+8);write(t+12,t+8);
             std::fprintf(log_,"[bound=unknown] timer_initialized addr=%08x kind=%u\n",t,kind);std::fflush(log_);
