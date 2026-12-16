@@ -30,7 +30,7 @@ class NativeScene {
         uint32_t tag=0;
         SceGxmTexture image{};
     };
-    std::array<Entry,2048> cache_{};
+    std::array<Entry,4096> cache_{};
     struct Batch {
         Vertex* vertices;
         unsigned n;
@@ -59,10 +59,22 @@ class NativeScene {
     bool upload(const Texture& t,SceGxmTexture& dst){
         if(!t.src||!t.w||!t.h)return false;
         const auto bytes=t.storage();
-        auto key=unsigned(reinterpret_cast<uintptr_t>(t.src)>>6);
-        auto& e=cache_[(key^(key>>10)^t.fmt)&(cache_.size()-1)];
-        const bool same=e.src==t.src&&e.palette==t.palette&&e.fmt==t.fmt&&
-            e.width==t.w&&e.height==t.h&&e.pitch==t.pitch;
+        // Guest allocations are often page aligned. Mix high bits before
+        // selecting a set so neighbouring pages do not evict one another.
+        const uint32_t key=uint32_t(uintptr_t(t.src)>>6)^uint32_t(uintptr_t(t.palette)>>6)^t.fmt;
+        Entry* set=&cache_[((key*2654435761u)>>22)*4];
+        Entry* slot=set;
+        bool same=false;
+        for(unsigned i=0;i<4;++i){
+            auto& candidate=set[i];
+            if(!candidate.src){slot=&candidate;break;}
+            if(candidate.src==t.src&&candidate.palette==t.palette&&candidate.fmt==t.fmt&&
+               candidate.width==t.w&&candidate.height==t.h&&candidate.pitch==t.pitch){
+                slot=&candidate;same=true;break;
+            }
+            if(candidate.frame<slot->frame)slot=&candidate;
+        }
+        auto& e=*slot;
         if(same&&e.frame==frame_){++hits;dst=e.image;return true;}
         uint32_t tag=0;
         if(t.world()){
