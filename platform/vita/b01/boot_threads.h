@@ -417,7 +417,7 @@ public:
             const auto iosb=a(1),len=a(3);if(iosb)x86_guest_span(base_,iosb,8);
             uint32_t done=0;const auto status=files_.info(a(0),a(4),len?x86_guest_span(base_,a(2),len):nullptr,len,done);
             if(iosb){write(iosb,status);write(iosb+4,done);}
-            std::fprintf(log_,"[bound=unknown] file_info class=%u bytes=%u status=%08x\n",cls,done,status);std::fflush(log_);ret(status,5);return true;
+            std::fprintf(log_,"[bound=unknown] file_info class=%u bytes=%u status=%08x\n",a(4),done,status);std::fflush(log_);ret(status,5);return true;
         }
         if(ord==184||ord==199){
             const uint32_t bp=a(0),sp=a(ord==184?2:1),flags=a(ord==184?3:2);
