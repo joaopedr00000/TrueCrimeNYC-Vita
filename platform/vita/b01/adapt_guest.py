@@ -31,8 +31,9 @@ def main():
     p.add_argument("output", type=pathlib.Path)
     args = p.parse_args()
     source, output = args.source.resolve(), args.output.resolve()
-    repo = pathlib.Path(__file__).resolve().parents[3]
-    if output == source or source in output.parents or output == repo or repo in output.parents:
+    repo = next((p for p in pathlib.Path(__file__).resolve().parents
+                 if (p / "sdk/runtime").is_dir() and (p / "config/game.toml").is_file()), None)
+    if output == source or source in output.parents or (repo is not None and (output == repo or repo in output.parents)):
         p.error("output must be a separate new directory outside the repository")
     partitions = [source / f"x86_recomp.{i}.cpp" for i in range(64)]
     files = partitions + [source / n for n in ("x86_func_mapping.cpp", "x86_recomp_shared.h", "image_symbols.h", "hook_exports.h")]
