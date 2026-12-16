@@ -30,6 +30,10 @@ e objetos abertos. Um workflow verde não comprova FPS no aparelho.
 | B37 | `2f4aeb9` adiciona o touchpad traseiro e corrige os centros dos analógicos. Referência para medir o desempenho. |
 | B38 | `6ccc5d5` grava texturas P8 em ordem sequencial, elimina divisões na ordenação dos blocos DXT e expande linhas da interface com operações inteiras. |
 
+## B40 CPU/HUD experimental
+
+Revisão de CPU/HUD: reutiliza a validação do mapeamento de textura dentro de cada submissão, divide o skinning de lotes grandes entre auxiliares disponíveis (RAM, sem chamadas GXM nos workers), aceita sprites inclinados em missão e quadriláteros inline XYZRHW com formato validado. Não substitui a mira por um desenho artificial. Os alvos secundários e outras primitivas do HUD ainda podem exigir implementação. Ganho e correção visual precisam ser medidos no aparelho.
+
 ## B40 experimental
 
 O log B39 do Vita a 500 MHz mostrou 269 quadros nas janelas com

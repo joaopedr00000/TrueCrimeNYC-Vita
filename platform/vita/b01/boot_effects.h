@@ -66,6 +66,25 @@ struct InlineFx {
         }
         return true;
     }
+    // XYZRHW screen-space quads, with optional UV and packed diffuse.
+    unsigned screen_stride(bool textured)const{
+        for(unsigned i=0;i<16;++i){
+            const unsigned expected=i==0?0x42:i==2&&textured?0x22:i==3?0x40:2;
+            if(format[i]!=expected)return 0;
+        }
+        return textured?7:5;
+    }
+    bool screen_quad(const uint32_t* p,unsigned stride,unsigned w,unsigned h)const{
+        if(stride!=5&&stride!=7)return false;
+        for(unsigned i=0;i<4;++i){
+            const auto* q=p+i*stride;
+            for(unsigned j=0;j<stride-1;++j)if(!std::isfinite(real(q[j])))return false;
+            if(real(q[0]) < -float(w)||real(q[0])>2.f*w||real(q[1]) < -float(h)||real(q[1])>2.f*h||
+               real(q[2])<0.f||real(q[2])>1.f||real(q[3])!=1.f||q[stride-1]!=p[stride-1])return false;
+            if(stride==7&&(std::abs(real(q[4]))>16384.f||std::abs(real(q[5]))>16384.f))return false;
+        }
+        return true;
+    }
     bool wash(const uint32_t* p,unsigned n,unsigned w,unsigned h)const{
         if(n!=20||!layout(false))return false;
         for(int i=0;i<4;++i){

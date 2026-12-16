@@ -107,6 +107,9 @@ public:
     const float* transform()const{return matrix();}
 #endif
     unsigned triangles=0,skinned=0;
+#ifdef TCNYC_USE_GXM
+    unsigned skin_batches=0,skin_vertices=0;
+#endif
     bool depth_write=true,opaque=false;
     void begin(){
         triangles=skinned=run_=0;
@@ -176,8 +179,17 @@ public:
 #ifdef TCNYC_USE_GXM
         if(native.active()){
             const auto prefix=std::min(run_,2u);
+            // Immutable guest vertex streams and palette during this synchronous draw.
+            // Decode into ordinary RAM; only the render thread writes the GPU arena.
+            std::array<Point,256> skin_points;
             const Point* cached=animated?nullptr:native.mesh.get(p,n,uv_scale(),
                 [this](const uint8_t* src){return unpack(src,nullptr);});
+            if(animated&&n>=128){
+                native.pool.split(n*512u,n,[&](unsigned first,unsigned last){
+                    for(unsigned j=first;j<last;++j)skin_points[j]=unpack(p+j*stride,skin+12*j);
+                });
+                cached=skin_points.data();++skin_batches;skin_vertices+=n;
+            }
             auto decode_point=[&](unsigned i){
                 if(i<prefix)return tail_[2-prefix+i];
                 const auto j=i-prefix;

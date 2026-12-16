@@ -124,6 +124,8 @@ struct BootTexture {
 
 class BootPresenter {
     BootScene scene_;
+    BootTexture world_binding_;
+    bool world_binding_checked_=false;
     InlineFx fx_;
 #ifdef TCNYC_USE_GXM
     SkyStrip dome_;
@@ -173,7 +175,7 @@ class BootPresenter {
 #ifdef TCNYC_USE_GXM
             // The textured GXM path uses all four corners. The software
             // sampler and solid fill only support axis-aligned rectangles.
-            if(!front_end||!scene_.native.active()||!enabled_||!texcoord_)
+            if(!scene_.native.active())
 #endif
             {++skipped;return;}
         }
@@ -211,6 +213,27 @@ class BootPresenter {
             }
         }
     }
+    // Restore original screen-space inline quads (including gameplay HUD).
+    // Reject unknown formats and all 3D/clip-space packets.
+    bool inline_hud(vita_guest::PageTable& pages,const uint32_t* p,unsigned n){
+        if(primitive_!=8||target_!=back_||scene_.depth_write)return false;
+        const auto stride=fx_.screen_stride(enabled_);
+        if(!stride||!n||n%(4*stride))return false;
+        for(unsigned i=0;i<n;i+=4*stride)
+            if(!fx_.screen_quad(p+i,stride,width_,height_))return false;
+        const auto saved=verts_;const auto saved_color=color_;const auto saved_uv=texcoord_;
+        texcoord_=enabled_;
+        for(unsigned i=0;i<n;i+=4*stride){
+            color_=p[i+stride-1];
+            for(unsigned j=0;j<4;++j){
+                const auto* q=p+i+j*stride;
+                verts_[j]={real(q[0]),real(q[1]),enabled_?real(q[4]):0.f,enabled_?real(q[5]):0.f};
+            }
+            quad(pages);
+        }
+        verts_=saved;color_=saved_color;texcoord_=saved_uv;
+        return true;
+    }
     void method(vita_guest::PageTable& pages,uint32_t m,uint32_t val){
         if(m>=0x1760&&m<=0x179c)fx_.state(m,val);
         switch(m){
@@ -219,8 +242,12 @@ class BootPresenter {
             if(!reuse_&&target_==back_&&primitive_==6&&enabled_){
                 // Do not replace additive lighting with its black RGB background.
                 if(blending_&&blend_dst_==1){scene_.reset_strip();break;}
-                BootTexture tex;
-                if(tex.bind(pages,offset_,format_,size_,stride_,palette_)&&tex.world()){
+                if(!world_binding_checked_){
+                    world_binding_checked_=true;
+                    if(!world_binding_.bind(pages,offset_,format_,size_,stride_,palette_))world_binding_.src=nullptr;
+                }
+                const auto& tex=world_binding_;
+                if(tex.src&&tex.world()){
                     // NV097 ONE,ZERO replaces the destination even with blend enabled.
                     // Preserve alpha for cutouts and source-alpha passes.
                     scene_.opaque=!alpha_test_&&(!blending_||(blend_src_==1&&blend_dst_==0));
@@ -241,12 +268,12 @@ class BootPresenter {
         case 0x304:blending_=val!=0;break;
         case 0x35c:scene_.depth_write=val!=0;break;
         case 0x348:blend_dst_=val;break;
-        case 0x1b00:offset_=val;break;
-        case 0x1b04:format_=val;break;
+        case 0x1b00:if(offset_!=(val))world_binding_checked_=false;offset_=val;break;
+        case 0x1b04:if(format_!=(val))world_binding_checked_=false;format_=val;break;
         case 0x1b0c:enabled_=(val&0x40000000u)!=0;break;
-        case 0x1b10:stride_=val;break;
-        case 0x1b20:palette_=val&0xffffffc0u;break;
-        case 0x1b1c:size_=val;break;
+        case 0x1b10:if(stride_!=(val))world_binding_checked_=false;stride_=val;break;
+        case 0x1b20:if(palette_!=(val&0xffffffc0u))world_binding_checked_=false;palette_=val&0xffffffc0u;break;
+        case 0x1b1c:if(size_!=(val))world_binding_checked_=false;size_=val;break;
         case 0x17fc:
 #ifdef TCNYC_USE_GXM
             if(!val&&primitive_==6&&dome_.count&&native().active())
@@ -342,6 +369,8 @@ public:
     bool decode(vita_guest::PageTable& pages,uint32_t width,uint32_t height,uint32_t back,
                 const uint32_t* words,size_t count,bool begin=true){
         if(!width||!height||width>960||height>544||!words)return false;
+        // Never retain a borrowed guest mapping across submissions.
+        world_binding_checked_=false;
         if(begin){
             if(!reuse_)scene_.begin();
             pending_=false;
@@ -378,6 +407,7 @@ public:
 #endif
             if(m==0xb80)scene_.constants(words+i,n);
             else if(m==0xb00)scene_.program(words+i,n);
+            else if(m==0x1818&&inline_hud(pages,words+i,n)){}
 #ifdef TCNYC_USE_GXM
             else if(m==0x1818&&native().active()&&front_end&&!reuse_&&target_==back_&&
                     blending_&&blend_src_==0x302&&!scene_.depth_write){

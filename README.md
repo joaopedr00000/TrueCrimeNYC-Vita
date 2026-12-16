@@ -28,7 +28,7 @@
 > **No game assets are included.** You must provide the files from your own legally acquired copy of the Xbox game. The launcher detects the supported US NTSC and European PAL discs (standard, French/Spanish/Italian, and German) by checking their Xbox executable. This is an unofficial fan project, not affiliated with or endorsed by Activision or the original developers.
 
 
-## PS Vita — B40 experimental (source)
+## PS Vita — B40 CPU/HUD experimental (source)
 
 The Vita port targets the original US Xbox disc. B40 accelerates
 translated memory accesses and reuses static city geometry in RAM.

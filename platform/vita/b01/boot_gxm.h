@@ -394,7 +394,13 @@ public:
         auto scale=[](unsigned c){return std::min(255u,2*(c&255));};
         if(!t.src){
             const uint32_t rgba=(color&0xff00ff00u)|((color&255u)<<16)|((color>>16)&255u);
-            vita2d_draw_rectangle(dx+v[0].x*sx,v[0].y*sy,(v[2].x-v[0].x)*sx,(v[2].y-v[0].y)*sy,rgba);
+            auto* quad=static_cast<vita2d_color_vertex*>(vita2d_pool_memalign(sizeof(vita2d_color_vertex)*4,4));
+            if(!quad){++dropped;return;}
+            for(unsigned i=0;i<4;++i){
+                const auto& a=v[i<2?i:5-i];
+                quad[i]={dx+a.x*sx,a.y*sy,0,rgba};
+            }
+            vita2d_draw_array(SCE_GXM_PRIMITIVE_TRIANGLE_STRIP,quad,4);++calls;
             return;
         }
         vita2d_texture image{};

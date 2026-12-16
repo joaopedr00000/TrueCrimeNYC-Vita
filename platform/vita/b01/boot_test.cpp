@@ -102,6 +102,18 @@ int main(){
     InlineFx fx;
     for(unsigned i=0;i<16;++i)fx.state(0x1760+4*i,2);
     fx.state(0x1760,0x32);fx.state(0x1768,0x22);fx.state(0x176c,0x40);
+    {
+        InlineFx hud;
+        for(unsigned i=0;i<16;++i)hud.state(0x1760+4*i,2);
+        hud.state(0x1760,0x42);hud.state(0x1768,0x22);hud.state(0x176c,0x40);
+        assert(hud.screen_stride(true)==7&&hud.screen_stride(false)==0);
+        uint32_t q[28]{};
+        for(unsigned i=0;i<4;++i){q[i*7+3]=0x3f800000;q[i*7+6]=0xffffffff;}
+        assert(hud.screen_quad(q,7,640,480));
+        q[3]=0;assert(!hud.screen_quad(q,7,640,480));q[3]=0x3f800000;
+        q[13]=0;assert(!hud.screen_quad(q,7,640,480));
+        q[13]=0xffffffff;q[4]=0x7fc00000;assert(!hud.screen_quad(q,7,640,480));
+    }
     uint32_t lights[24]{};
     assert(fx.particles(lights,24)&&!fx.particles(lights,23));
     lights[0]=0x7fc00000;
