@@ -46,7 +46,7 @@ class BootThreads {
     struct Timer {uint32_t address=0,dpc=0,period_ms=0;uint64_t due_us=0;bool armed=false;};
     std::array<Timer,64> timers_{};
     bool pumping_=false;
-    struct Contiguous {uint32_t offset=0,size=0;std::unique_ptr<uint8_t[]> storage;};
+    struct Contiguous {uint32_t offset=0,size=0;std::unique_ptr<uint8_t[]> storage;std::vector<uint8_t> persistent;};
     std::array<Contiguous,128> contiguous_{};
     static constexpr uint32_t physical_size=192u<<20,physical_budget=96u<<20;
     uint32_t physical_used_=0;
@@ -81,7 +81,7 @@ class BootThreads {
         if(!pages().map(0x80000000u+offset,p,len))return 0;
         if(!pages().map(0xf0000000u+offset,p,len)){pages().unmap(0x80000000u+offset,len);return 0;}
         std::memset(p,0,len);
-        slot->offset=offset;slot->size=len;slot->storage=std::move(mem);physical_used_+=len;
+        slot->offset=offset;slot->size=len;slot->storage=std::move(mem);slot->persistent.assign(len/4096,0);physical_used_+=len;
         return 0x80000000u+offset;
     }
     static uint32_t physical_offset(uint32_t va){
@@ -355,10 +355,10 @@ public:
             if(n>cap||n>1024)return false;
             std::string name;if(n)name.assign(reinterpret_cast<const char*>(x86_guest_span(base_,read(str+4),n)),n);
             if(name.find('\0')!=std::string::npos)return false;
-            uint32_t handle=0;std::string resolved;
-            const auto status=files_.open(name,root,a(1),options,ord==202?1:a(7),handle,resolved);
+            uint32_t handle=0;std::string resolved;bool created=false;
+            const auto status=files_.open(name,root,a(1),options,ord==202?1:a(7),handle,resolved,created);
             if(!status)write(hp,handle);
-            if(iosb){write(iosb,status);write(iosb+4,status?0:1);}
+            if(iosb){write(iosb,status);write(iosb+4,status?0:(created?2:1));}
             std::fprintf(log_,"[bound=unknown] file_open ordinal=%u path=%s resolved=%s access=%08x options=%08x status=%08x\n",ord,name.c_str(),resolved.c_str(),a(1),options,status);std::fflush(log_);
             ret(status,ord==202?6:9);return true;
         }
@@ -397,6 +397,21 @@ public:
             const uint32_t va=alloc_contiguous(n,ord==165?0:a(1),ord==165?0xffffffffu:a(2),ord==165?4096:a(3));
             std::fprintf(log_,"[bound=unknown] contiguous_alloc bytes=%u va=%08x backing=%u\n",n,va,physical_used_);std::fflush(log_);
             ret(va,ord==165?1:5);return true;
+        }
+        if(ord==178){
+            const auto va=a(0),len=a(1),off=physical_offset(va);
+            const bool persist=(a(2)&0xffu)!=0;
+            if(off==0xffffffffu||!len)return false;
+            for(auto& r:contiguous_){
+                if(!r.size||off<r.offset||uint64_t(off)+len>uint64_t(r.offset)+r.size)continue;
+                const uint32_t first=(off-r.offset)/4096,last=(off-r.offset+len-1)/4096;
+                for(uint32_t i=first;i<=last;++i)r.persistent[i]=persist?1:0;
+                // Preserve the per-page intent for a future quick-reboot
+                // implementation. The current runtime has no reboot handler.
+                std::fprintf(log_,"[bound=unknown] persist_memory va=%08x bytes=%u persist=%u reboot=not_ported\n",va,len,unsigned(persist));std::fflush(log_);
+                ret(0,3);return true;
+            }
+            return false;
         }
         if(ord==171){if(!free_contiguous(a(0)))return false;ret(0,1);return true;}
         if(ord==173){
