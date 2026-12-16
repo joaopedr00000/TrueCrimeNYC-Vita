@@ -1,0 +1,128 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <cstring>
+#ifdef __vita__
+#include <psp2/kernel/cpu.h>
+#include <psp2/kernel/threadmgr.h>
+#endif
+
+namespace tcnyc::vita {
+// Partition a single source into non-overlapping ranges. No worker may
+// issue a GXM command, mutate guest state or retain the borrowed callback.
+struct TextureRanges {
+    static unsigned lanes(unsigned bytes,unsigned rows,unsigned helpers){
+        if(bytes<65536||rows<2)return 1;
+        unsigned n=bytes<131072?2:bytes<262144?3:4;
+        if(n>helpers+1)n=helpers+1;
+        return n>rows?rows:n;
+    }
+    static unsigned cut(unsigned rows,unsigned part,unsigned total){
+        return unsigned(uint64_t(rows)*part/total);
+    }
+};
+#ifdef __vita__
+class TexturePool {
+    struct Worker {
+        SceUID thread=-1,wake=-1,done=-1;
+        int requested=-1;
+        std::atomic<int> actual{-1};
+        std::atomic<bool> ready{false};
+        void (*call)(void*,unsigned,unsigned)=nullptr;
+        void* context=nullptr;
+        unsigned first=0,last=0,jobs=0;
+        static int run(SceSize size,void* arg){
+            Worker* self=nullptr;
+            if(size!=sizeof self)return -1;
+            std::memcpy(&self,arg,size);
+            Worker& w=*self;
+            w.actual.store(sceKernelGetCpuId(),std::memory_order_release);
+            sceKernelSignalSema(w.done,1);
+            for(;;){
+                if(sceKernelWaitSema(w.wake,1,nullptr)<0)return -1;
+                if(!w.ready.load(std::memory_order_acquire))return -1;
+                if(!w.call)return 0;
+                w.call(w.context,w.first,w.last);
+                w.ready.store(false,std::memory_order_release);
+                sceKernelSignalSema(w.done,1);
+            }
+        }
+        void close(){
+            if(thread>=0){
+                call=nullptr;ready.store(true,std::memory_order_release);
+                sceKernelSignalSema(wake,1);
+                sceKernelWaitThreadEnd(thread,nullptr,nullptr);
+                sceKernelDeleteThread(thread);thread=-1;
+            }
+            if(done>=0){sceKernelDeleteSema(done);done=-1;}
+            if(wake>=0){sceKernelDeleteSema(wake);wake=-1;}
+        }
+        bool start(int core){
+            requested=core;
+            wake=sceKernelCreateSema("tcnyc_tex_wake",0,0,1,nullptr);
+            done=sceKernelCreateSema("tcnyc_tex_done",0,0,1,nullptr);
+            if(wake<0||done<0){close();return false;}
+            const int mask=core==3?SCE_KERNEL_CPU_MASK_SYSTEM:SCE_KERNEL_CPU_MASK_USER_0<<core;
+            thread=sceKernelCreateThread("tcnyc_texture",run,0x10000100,64*1024,0,mask,nullptr);
+            if(thread<0){close();return false;}
+            Worker* self=this;
+            if(sceKernelStartThread(thread,sizeof self,&self)<0){
+                sceKernelDeleteThread(thread);thread=-1;close();return false;
+            }
+            if(sceKernelWaitSema(done,1,nullptr)<0||actual.load(std::memory_order_acquire)!=core){
+                close();return false;
+            }
+            return true;
+        }
+    } workers_[3];
+    unsigned count_=0;
+public:
+    unsigned mask=0,dispatches=0;
+    uint64_t wait_us=0;
+    unsigned jobs(int core)const{
+        for(unsigned i=0;i<count_;++i)if(workers_[i].requested==core)return workers_[i].jobs;
+        return 0;
+    }
+    void start(){
+        const int current=sceKernelGetCpuId();
+        const int main_cpu=current>=0&&current<=2?current:0;
+        // Test the actual scheduling capability, not a plugin file name.
+        for(int core=0;core<4;++core){
+            if(core==main_cpu)continue;
+            if(workers_[count_].start(core)){mask|=1u<<core;++count_;}
+        }
+    }
+    void stop(){
+        while(count_)workers_[--count_].close();
+        mask=0;
+    }
+    template<class F> void split(unsigned bytes,unsigned rows,F f){
+        const unsigned lanes=TextureRanges::lanes(bytes,rows,count_);
+        if(lanes==1){f(0,rows);return;}
+        ++dispatches;
+        unsigned active=0;
+        for(unsigned i=1;i<lanes;++i){
+            auto& w=workers_[i-1];
+            w.first=TextureRanges::cut(rows,i,lanes);
+            w.last=TextureRanges::cut(rows,i+1,lanes);
+            w.context=&f;
+            w.call=[](void* p,unsigned a,unsigned b){(*static_cast<F*>(p))(a,b);};
+            w.ready.store(true,std::memory_order_release);
+            if(sceKernelSignalSema(w.wake,1)>=0)active|=1u<<(i-1);
+            else{w.ready.store(false,std::memory_order_release);f(w.first,w.last);}
+        }
+        f(0,TextureRanges::cut(rows,1,lanes));
+        const auto start=std::chrono::steady_clock::now();
+        for(unsigned i=0;i<lanes-1;++i)if(active&(1u<<i)){
+            auto& w=workers_[i];
+            while(sceKernelWaitSema(w.done,1,nullptr)<0)sceKernelDelayThread(50);
+            while(w.ready.load(std::memory_order_acquire))sceKernelDelayThread(1);
+            ++w.jobs;
+        }
+        wait_us+=std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-start).count();
+    }
+};
+#endif
+}

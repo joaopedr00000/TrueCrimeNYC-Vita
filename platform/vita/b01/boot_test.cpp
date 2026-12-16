@@ -4,6 +4,7 @@
 #include "boot_files.h"
 #include <unistd.h>
 #include "boot_present.h"
+#include "boot_parallel.h"
 #include "kernel/crypto.h"
 #include <cstdlib>
 #include <cassert>
@@ -25,6 +26,20 @@ void x86_icall(X86Context& ctx,uint8_t* base,uint32_t fn){
 int main(){
     assert(BootPad::axis(0)==-32768&&BootPad::axis(255)==32767);
     for(int i=117;i<=138;++i)assert(BootPad::axis(i)==0);
+    assert(TextureRanges::lanes(4096,64,3)==1);
+    assert(TextureRanges::lanes(262144,256,3)==4);
+    for(unsigned helpers=0;helpers<=3;++helpers)for(unsigned rows=1;rows<302;++rows){
+        const auto lanes=TextureRanges::lanes(300000,rows,helpers);
+        assert(lanes>=1&&lanes<=helpers+1&&lanes<=rows);
+        unsigned done=0;
+        for(unsigned i=0;i<lanes;++i){
+            const auto begin=TextureRanges::cut(rows,i,lanes);
+            const auto end=TextureRanges::cut(rows,i+1,lanes);
+            assert(begin==done&&end>begin);
+            done=end;
+        }
+        assert(done==rows);
+    }
     InlineFx fx;
     for(unsigned i=0;i<16;++i)fx.state(0x1760+4*i,2);
     fx.state(0x1760,0x32);fx.state(0x1768,0x22);fx.state(0x176c,0x40);

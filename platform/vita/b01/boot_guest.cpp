@@ -403,6 +403,9 @@ X86_FUNC(sub_002BECC0) {
             swap,used,unsigned(decoded),presenter.quads,presenter.textured,presenter.skipped,presenter.triangles(),presenter.skinned());
 #ifdef TCNYC_USE_GXM
         const auto& engine=presenter.native();
+        const auto& pool=engine.pool;
+        std::fprintf(out,"[build=B38] texture_worker_mask=%x jobs_cpu0=%u jobs_cpu1=%u jobs_cpu2=%u jobs_cpu3=%u batches=%u join_total_us=%llu\n",
+            pool.mask,pool.jobs(0),pool.jobs(1),pool.jobs(2),pool.jobs(3),pool.dispatches,static_cast<unsigned long long>(pool.wait_us));
         std::fprintf(out,"[build=B38] gpu_draws=%u gpu_dropped=%u arena_bytes=%u resident_bytes=%u geometry_bytes=%u ui_bytes=%u fx=%u texture_hits=%u texture_uploads=%u fence_us=%llu\n",engine.calls,engine.dropped,engine.used(),engine.resident_bytes(),engine.geometry_bytes(),engine.ui_bytes(),engine.effects,engine.hits,engine.uploads,static_cast<unsigned long long>(engine.fence_us));
 #endif
         std::fflush(out);
@@ -508,6 +511,9 @@ int main(int argc,char** argv){
     }catch(const Stop& e){status=e.status;}
     catch(const std::bad_alloc&){std::fprintf(out,"[bound=unknown] cause=boot_allocation_failed\n");}
 #ifdef __vita__
+#ifdef TCNYC_USE_GXM
+    presenter.native().pool.stop();
+#endif
     if(status!=0 && status_screen.show(out,last_reason,last_address,true))status_screen.hold();
 #endif
     if(out!=stderr)std::fclose(out);

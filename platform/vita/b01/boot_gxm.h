@@ -3,6 +3,7 @@
 #ifdef TCNYC_USE_GXM
 #include <vita2d.h>
 #include "boot_effects.h"
+#include "boot_parallel.h"
 #include <chrono>
 #include <algorithm>
 #include <array>
@@ -80,21 +81,25 @@ class NativeScene {
                 const unsigned step=t.fmt==12?8:16;
                 fmt=t.fmt==12?SCE_GXM_TEXTURE_FORMAT_UBC1_ABGR:
                     t.fmt==14?SCE_GXM_TEXTURE_FORMAT_UBC2_ABGR:SCE_GXM_TEXTURE_FORMAT_UBC3_ABGR;
-                for(unsigned y=0;y<h;++y){
-                  const unsigned ypart=(y&~(edge-1))*edge+spread(y&(edge-1));
-                  for(unsigned x=0;x<w;++x){
-                    auto* p=data+(ypart+(x&~(edge-1))*edge+(spread(x&(edge-1))<<1))*step;
-                    const auto* q=t.src+(y*w+x)*step;
-                    if(step==8)std::memcpy(p,q,8);else std::memcpy(p,q,16);
-                  }
-                }
+                pool.split(size,h,[&](unsigned begin,unsigned end){
+                    for(unsigned y=begin;y<end;++y){
+                      const unsigned ypart=(y&~(edge-1))*edge+spread(y&(edge-1));
+                      for(unsigned x=0;x<w;++x){
+                        auto* p=data+(ypart+(x&~(edge-1))*edge+(spread(x&(edge-1))<<1))*step;
+                        const auto* q=t.src+(y*w+x)*step;
+                        if(step==8)std::memcpy(p,q,8);else std::memcpy(p,q,16);
+                      }
+                    }
+                });
             }else{
                 const auto edge=std::min(t.w,t.h);
                 // Write in increasing CDRAM order without per-pixel division.
-                for(unsigned i=0;i<bytes;++i){
-                    const unsigned src=Texture::palette_index(i,edge);
-                    std::memcpy(data+i*4,t.palette+4*t.src[src],4);
-                }
+                pool.split(size,bytes,[&](unsigned begin,unsigned end){
+                    for(unsigned i=begin;i<end;++i){
+                        const unsigned src=Texture::palette_index(i,edge);
+                        std::memcpy(data+i*4,t.palette+4*t.src[src],4);
+                    }
+                });
             }
             if(sceGxmTextureInitSwizzled(&dst,data,fmt,t.w,t.h,1)<0)return false;
             resident_+=aligned; // charge only a successfully initialized texture
@@ -108,11 +113,13 @@ class NativeScene {
             const unsigned aligned=(size+63u)&~63u;
             if(aligned<size||linear_>ui||aligned>ui-linear_)return false;
             auto* data=arena_+geometry+linear_;
-            for(unsigned y=0;y<t.h;++y){
-                auto* row=reinterpret_cast<uint32_t*>(data)+stride*y;
-                t.expand_row(row,y);
-                std::fill(row+t.w,row+stride,row[t.w-1]);
-            }
+            pool.split(size,t.h,[&](unsigned begin,unsigned end){
+                for(unsigned y=begin;y<end;++y){
+                    auto* row=reinterpret_cast<uint32_t*>(data)+stride*y;
+                    t.expand_row(row,y);
+                    std::fill(row+t.w,row+stride,row[t.w-1]);
+                }
+            });
             if(sceGxmTextureInitLinear(&dst,data,SCE_GXM_TEXTURE_FORMAT_A8R8G8B8,t.w,t.h,1)<0)return false;
             linear_+=aligned;
             sceGxmTextureSetUAddrMode(&dst,SCE_GXM_TEXTURE_ADDR_CLAMP);
@@ -171,6 +178,7 @@ class NativeScene {
         ++calls;
     }
 public:
+    TexturePool pool;
     unsigned calls=0,dropped=0,hits=0,uploads=0,effects=0;
     uint64_t fence_us=0;
     bool can_reuse()const{return cached_;}
@@ -200,6 +208,7 @@ public:
         }
         arena_=static_cast<uint8_t*>(p);ctx_=vita2d_get_context();
         city_=vita2d_create_empty_texture_rendertarget(960,544,SCE_GXM_TEXTURE_FORMAT_A8B8G8R8);
+        pool.start();
         vita2d_set_vblank_wait(0);vita2d_set_clear_color(0xff000000);
         return true;
     }
