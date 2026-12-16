@@ -166,19 +166,24 @@ public:
         const bool ok=load(db,wb);
         if(db)std::fclose(db);
         if(wb)std::fclose(wb);
+        int create_rc=-1,start_rc=-1;
+        const unsigned loaded=count_;
         if(ok){
             port_=sceAudioOutOpenPort(SCE_AUDIO_OUT_PORT_TYPE_MAIN,frames,rate,SCE_AUDIO_OUT_MODE_STEREO);
             if(port_>=0){
-                thread_=sceKernelCreateThread("tcnyc_audio",output,0x10000080,64*1024,0,0,nullptr);
+                // Match the user priority accepted for the texture workers.
+                create_rc=thread_=sceKernelCreateThread("tcnyc_audio",output,0x10000100,64*1024,0,0,nullptr);
                 BootAudio* self=this;
-                if(thread_>=0&&sceKernelStartThread(thread_,sizeof self,&self)<0){
+                if(thread_>=0)start_rc=sceKernelStartThread(thread_,sizeof self,&self);
+                if(thread_>=0&&start_rc<0){
                     sceKernelDeleteThread(thread_);thread_=-1;
                 }
                 if(thread_<0){sceAudioOutReleasePort(port_);port_=-1;}
             }
         }
         if(thread_<0){count_=0;bank_.reset();}
-        std::fprintf(log,"[build=B39] audio_bank=%u audio_port=%d audio_thread=%d\n",count_,port_,thread_);
+        std::fprintf(log,"[build=B39] audio_bank=%u audio_port=%d audio_thread=%d audio_loaded=%u audio_create=%08x audio_start=%08x\n",
+                     count_,port_,thread_,loaded,unsigned(create_rc),unsigned(start_rc));
     }
     void report(FILE* log)const{
         std::fprintf(log,"[build=B39] audio_events=%u audio_played=%u audio_buffers=%u audio_dropped=%u audio_error=%08x\n",
