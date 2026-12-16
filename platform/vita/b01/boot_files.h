@@ -249,6 +249,20 @@ public:
         if(done!=bytes||std::fflush(f->fp)!=0)return 0xc000007fu;
         return 0;
     }
+    uint32_t device_control(uint32_t h,uint32_t code,uint8_t* out,uint32_t len,uint32_t& done){
+        done=0;auto* f=file(h);if(!f)return 0xc0000008u;
+        if(!f->partition&&!f->raw_cache)return 0xc0000010u;
+        if(code!=0x70000u)return 0xc0000010u;
+        if(len<24||!out)return 0xc0000023u;
+        // Geometry of the virtual cache disk, not the Vita storage hardware.
+        // Fixed logical cache partition: 768 MiB, 512-byte sectors.
+        // File/directory data remains in the sandbox's normal filesystem.
+        const uint64_t cylinders=1536;const uint32_t media=12,tracks=32,sectors=32,sector_size=512;
+        std::memset(out,0,24);
+        std::memcpy(out,&cylinders,8);std::memcpy(out+8,&media,4);
+        std::memcpy(out+12,&tracks,4);std::memcpy(out+16,&sectors,4);
+        std::memcpy(out+20,&sector_size,4);done=24;return 0;
+    }
     uint32_t flush(uint32_t h){
         auto* f=file(h);if(!f)return 0xc0000008u;
         return f->fp&&f->writable&&std::fflush(f->fp)!=0?0xc000007fu:0;
