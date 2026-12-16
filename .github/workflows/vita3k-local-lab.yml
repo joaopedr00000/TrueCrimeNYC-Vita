@@ -1,4 +1,4 @@
-name: Acquire open-source Vita3K for local lab
+name: VitaSDK and Vita3K virtual lab
 on:
   push:
     branches: ['vita/b01-memory-probe']
@@ -10,6 +10,15 @@ jobs:
   emulator:
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned VitaSDK 2026.08
+        run: bash .github/workflows/install-vitasdk.sh
+      - name: Verify ARM compiler and build open platform probe
+        run: |
+          arm-vita-eabi-g++ --version
+          cmake -S platform/vita/b01 -B /tmp/vita-probe -DCMAKE_BUILD_TYPE=Release
+          cmake --build /tmp/vita-probe --parallel 2
+          test -s /tmp/vita-probe/b01-probe.self
       - name: Fetch compatible official archived Linux x64 emulator
         run: |
           curl -fLsS --retry 2 https://api.github.com/repos/Vita3K/Vita3K-builds/releases/tags/3923 > /tmp/release.json
@@ -23,6 +32,13 @@ jobs:
           PY
           curl -fLsS --retry 2 "$(cat /tmp/url)" -o /tmp/Vita3K.AppImage
           file /tmp/Vita3K.AppImage
+      - name: Extract and check Vita3K executable
+        run: |
+          chmod +x /tmp/Vita3K.AppImage
+          cd /tmp
+          ./Vita3K.AppImage --appimage-extract > /tmp/vita3k-extract.log
+          test -x /tmp/squashfs-root/AppRun
+          timeout 30s xvfb-run -a env LIBGL_ALWAYS_SOFTWARE=1 /tmp/squashfs-root/AppRun --help
       - uses: actions/upload-artifact@v4
         with:
           name: vita3k-archived-appimage
