@@ -46,6 +46,57 @@ class BootThreads {
     struct Timer {uint32_t address=0,dpc=0,period_ms=0;uint64_t due_us=0;bool armed=false;};
     std::array<Timer,64> timers_{};
     bool pumping_=false;
+    struct Contiguous {uint32_t offset=0,size=0;std::unique_ptr<uint8_t[]> storage;};
+    std::array<Contiguous,128> contiguous_{};
+    static constexpr uint32_t physical_size=192u<<20,physical_budget=96u<<20;
+    uint32_t physical_used_=0;
+    uint32_t alloc_contiguous(uint32_t len,uint32_t lo,uint32_t hi,uint32_t alignment){
+        if(len>physical_budget)return 0;
+        len=std::max(4096u,(len+4095u)&~4095u);
+        alignment=std::max(alignment,4096u);
+        if(alignment&(alignment-1))return 0;
+        lo=std::max(lo,0x100000u);hi=std::min(hi,physical_size-1);
+        if(lo>hi||uint64_t(lo)+len>uint64_t(hi)+1||len>physical_budget-physical_used_)return 0;
+        Contiguous* slot=nullptr;
+        for(auto& r:contiguous_)if(!r.size){slot=&r;break;}
+        if(!slot)return 0;
+        uint32_t offset=(hi+1-len)&~(alignment-1);
+        while(offset>=lo){
+            bool conflict=false;
+            uint32_t next=offset;
+            for(auto& r:contiguous_){
+                if(!r.size||uint64_t(offset)+len<=r.offset||uint64_t(r.offset)+r.size<=offset)continue;
+                conflict=true;if(r.offset<len)return 0;
+                next=std::min(next,(r.offset-len)&~(alignment-1));
+            }
+            if(!conflict)break;
+            if(next>=offset)return 0;
+            offset=next;
+        }
+        if(offset<lo)return 0;
+        std::unique_ptr<uint8_t[]> mem(new(std::nothrow) uint8_t[len+4095u]);
+        if(!mem)return 0;
+        auto* p=reinterpret_cast<uint8_t*>((reinterpret_cast<uintptr_t>(mem.get())+4095u)&~uintptr_t(4095u));
+        // Guest-contiguous aliases; host memory is NOT yet a GXM DMA allocation.
+        if(!pages().map(0x80000000u+offset,p,len))return 0;
+        if(!pages().map(0xf0000000u+offset,p,len)){pages().unmap(0x80000000u+offset,len);return 0;}
+        std::memset(p,0,len);
+        slot->offset=offset;slot->size=len;slot->storage=std::move(mem);physical_used_+=len;
+        return 0x80000000u+offset;
+    }
+    static uint32_t physical_offset(uint32_t va){
+        if(va>=0x80000000u&&va<0x80000000u+physical_size)return va-0x80000000u;
+        if(va>=0xf0000000u&&va<0xf0000000u+physical_size)return va-0xf0000000u;
+        return 0xffffffffu;
+    }
+    bool free_contiguous(uint32_t va){
+        const auto off=physical_offset(va);
+        for(auto& r:contiguous_)if(r.size&&r.offset==off){
+            pages().unmap(0x80000000u+r.offset,r.size);pages().unmap(0xf0000000u+r.offset,r.size);
+            physical_used_-=r.size;r=Contiguous{};return true;
+        }
+        return false;
+    }
     struct Reserve {
         uint32_t va=0,size=0,protect=0;
         std::unique_ptr<uint8_t[]> storage;
@@ -319,6 +370,23 @@ public:
             if(!status){write(bp,va);write(sp,len);}
             std::fprintf(log_,"[bound=unknown] virtual_memory ordinal=%u va=%08x bytes=%u flags=%x status=%08x backing=%u\n",ord,va,len,flags,status,allocated_bytes_);std::fflush(log_);
             ret(status,ord==184?5:3);return true;
+        }
+        if(ord==165||ord==166){
+            const uint32_t n=a(0);
+            const uint32_t va=alloc_contiguous(n,ord==165?0:a(1),ord==165?0xffffffffu:a(2),ord==165?4096:a(3));
+            std::fprintf(log_,"[bound=unknown] contiguous_alloc bytes=%u va=%08x backing=%u\n",n,va,physical_used_);std::fflush(log_);
+            ret(va,ord==165?1:5);return true;
+        }
+        if(ord==171){if(!free_contiguous(a(0)))return false;ret(0,1);return true;}
+        if(ord==173){
+            const auto va=a(0),off=physical_offset(va);if(!pages().span(va,1))return false;
+            ret(off==0xffffffffu?va:off,1);return true;
+        }
+        if(ord==180){
+            const auto va=a(0),off=physical_offset(va);uint32_t size=0;
+            for(auto& r:contiguous_)if(r.size&&r.offset==off){size=r.size;break;}
+            if(!size){if(auto* r=reservation(va);r&&va==r->va)size=r->size;}
+            ret(size,1);return true;
         }
         if(ord==174){ret(pages().span(a(0),1)?1:0,1);return true;}
         if(ord==301){
