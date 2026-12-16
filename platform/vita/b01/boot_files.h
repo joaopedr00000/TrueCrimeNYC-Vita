@@ -17,7 +17,7 @@
 #endif
 namespace tcnyc::vita {
 class BootFiles {
-    struct File {FILE* fp=nullptr;std::string path;uint64_t size=0,pos=0;bool used=false,dir=false,writable=false,readable=false,append_only=false,partition=false;};
+    struct File {FILE* fp=nullptr;std::string path;uint64_t size=0,pos=0;bool used=false,dir=false,writable=false,readable=false,append_only=false,partition=false,raw_cache=false;};
     std::array<File,64> files_{};
     std::string root_;
     struct Link {std::string name,target;};
@@ -148,6 +148,35 @@ public:
             current=f->path;rest=name;
         }else{
             name=normalize(name);if(!expand_links(name))return 0xc0000033u;up=upper(name);
+            if(up=="/DEVICE/HARDDISK0/PARTITION0"){
+                // XAPI's cache-partition allocation table lives at sector 4.
+                // Only a private 4 KiB backing file, never a physical device.
+                if(disposition!=1||(options&0x1001u))return 0xc000000du;
+                const std::string path=root_+"/partitions/cache-table.bin";
+                uint64_t size=0;bool dir=false;
+                const bool exists=stat_path(path,size,dir);
+#ifndef __vita__
+                struct stat st{};if(!exists&&lstat(path.c_str(),&st)==0)return 0xc0000022u;
+#endif
+                if(exists&&(dir||size!=4096))return 0xc000000du;
+                for(size_t i=0;i<files_.size();++i){
+                    auto& f=files_[i];if(f.used)continue;
+                    const bool wr=(access&(0x40000000u|0x10000000u|2u))!=0;
+                    const bool rd=(access&(0x80000000u|0x10000000u|1u))!=0;
+                    FILE* fp=std::fopen(path.c_str(),exists?(wr?"r+b":"rb"):"w+b");
+                    if(!fp)return 0xc0000022u;
+                    if(!exists){
+                        std::array<uint8_t,4096> zeros{};
+                        if(std::fwrite(zeros.data(),1,zeros.size(),fp)!=zeros.size()||std::fflush(fp)!=0){
+                            std::fclose(fp);return 0xc000007fu;
+                        }
+                    }
+                    f.fp=fp;f.path=path;f.size=4096;f.used=true;f.raw_cache=true;
+                    f.readable=rd;f.writable=wr;f.pos=0;resolved=path;
+                    handle=handle_base+uint32_t(i)*4;return 0;
+                }
+                return 0xc0000017u;
+            }
             if(up.rfind("D:",0)==0){current=root_;rest=name.substr(2);}
             else if(up=="/DEVICE/CDROM0"||up.rfind("/DEVICE/CDROM0/",0)==0){current=root_;rest=name.substr(14);}
             else{
@@ -211,6 +240,7 @@ public:
         if(!f->writable)return 0xc0000022u;
         if(f->append_only||(explicit_offset&&offset==UINT64_MAX))offset=f->size;
         else if(!explicit_offset||offset==UINT64_MAX-1)offset=f->pos;
+        if(f->raw_cache&&(offset>4096||bytes>4096-offset))return 0xc000000du;
         if(offset>0x7fffffffull||bytes>0x7fffffffull-offset)return 0xc000000du;
         if(std::fseek(f->fp,static_cast<long>(offset),SEEK_SET))return 0xc0000185u;
         std::clearerr(f->fp);
@@ -232,6 +262,7 @@ public:
         done=0;auto* f=file(h);if(!f||!f->fp)return 0xc0000008u;
         if(!f->readable)return 0xc0000022u;
         if(!explicit_offset||offset==UINT64_MAX-1)offset=f->pos;
+        if(f->raw_cache&&(offset>4096||bytes>4096-offset))return 0xc000000du;
         if(offset>0x7fffffffull)return 0xc000000du; // bounded stdio seek on ARM
         if(std::fseek(f->fp,static_cast<long>(offset),SEEK_SET))return 0xc0000185u;
         std::clearerr(f->fp);
