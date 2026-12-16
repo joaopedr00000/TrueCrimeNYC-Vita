@@ -112,6 +112,22 @@ int main(){
     assert(tex.bind(ram,0,0x02210c29,0,0)&&tex.sample(0,0)==0xffff0000);
     assert(!tex.bind(ram,0x10000,0x02210c29,0,0));
     assert(BootPresenter::abgr(0x80112233)==0xff332211);
+    BootScene world;
+    const uint32_t uv_mul[]={0,0x0056641b,0x29427800,0x2f000000};
+    const uint32_t uv_constants[]={0,0x3f800000,0x41c00000,0x3f000000};
+    world.state(0x1ea4,179);world.constants(uv_constants,4);
+    assert(world.uv_scale()==1);
+    world.state(0x1e9c,0);world.program(uv_mul,2);world.program(uv_mul+2,2);
+    assert(world.uv_scale()==24);
+    world.state(0x1e9c,0);
+    assert(world.uv_scale()==1);
+    const uint32_t uv_dual[]={0,0x0656641b,0x29427bff,0x1f280000};
+    world.program(uv_dual,4);
+    assert(world.uv_scale()==24);
+    world.state(0x1ea4,179);
+    const uint32_t invalid_uv[]={0,0,0x7fc00000,0};
+    world.constants(invalid_uv,4);
+    assert(world.uv_scale()==1);
     BootPresenter renderer;
     const uint32_t p[]={0x417fc,8,0x4194c,0xff123456,
         0x101518,0,0,0,0,0x101518,0,0x40000000,0,0,

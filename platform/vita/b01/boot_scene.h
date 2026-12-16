@@ -20,12 +20,17 @@ class BootScene {
     std::array<float,192*4> constants_{};
     uint32_t indices_=0,weights_=0,index_fmt_=0,weight_fmt_=0;
     const float* matrix()const{return constants_.data()+188*4;}
+    bool scale_uv_=false;
+    unsigned instruction_word_=0;
+    uint32_t instruction_[4]{};
     struct Point {float x,y,z,u,v;};
     Point unpack(const uint8_t* p,const uint8_t* skin)const{
         int16_t uv[2];
         std::memcpy(uv,p+(skin?16:10),4);
         Point v{0,0,0,uv[0]/32767.f,uv[1]/32767.f};
         if(!skin){
+            const float scale=uv_scale();
+            v.u*=scale;v.v*=scale;
             int16_t xyz[3];std::memcpy(xyz,p,6);
             v.x=xyz[0]/32767.f;v.y=xyz[1]/32767.f;v.z=xyz[2]/32767.f;
             return v;
@@ -84,8 +89,8 @@ class BootScene {
                 if(!(q>depth_[k+x]))continue;
                 const float inv_q=1.f/q;
                 float s=(a.u*w+b.u*u+c.u*v)*inv_q,t=(a.v*w+b.v*u+c.v*v)*inv_q;
-                // Packed signed UVs interpolate within [-32768/32767, 1].
-                if(!(s>=-2&&s<=2&&t>=-2&&t<=2))continue;
+                // Wrap after interpolation, including negative tiled coordinates.
+                if(!(s>=-65536&&s<=65536&&t>=-65536&&t<=65536))continue;
                 s-=float(int(s));t-=float(int(t));
                 const auto col=tex.sample(s<0?s+1:s,t<0?t+1:t);
                 if(!opaque&&(col>>24)<96)continue;
@@ -110,7 +115,24 @@ public:
         depth_.assign(width*height,0);
     }
     void reset_strip(){run_=0;}
+    // NTSC world programs multiply v2.xy by c179.zz. Other variants
+    // use v2 as unscaled data. Recognize the multiply, including dual issue.
+    void program(const uint32_t* data,unsigned n){
+        for(unsigned i=0;i<n;++i){
+            instruction_[instruction_word_++]=data[i];
+            if(instruction_word_!=4)continue;
+            instruction_word_=0;
+            const auto a=instruction_[1],b=instruction_[2],d=instruction_[3];
+            if((a&0x1ffffffu)==0x56641bu&&(b&0x0ff81800u)==0x09401800u&&
+               !(d&2u)&&((d>>24)&12)==12)scale_uv_=true;
+        }
+    }
+    float uv_scale()const{
+        const float factor=constants_[179*4+2];
+        return scale_uv_&&factor>0.f&&factor<=32768.f?factor:1.f;
+    }
     void state(uint32_t m,uint32_t value){
+        if(m==0x1e9c){scale_uv_=false;instruction_word_=0;}
         if(m==0x1720)vertex_=value;
         if(m==0x172c)indices_=value;
         if(m==0x1730)weights_=value;

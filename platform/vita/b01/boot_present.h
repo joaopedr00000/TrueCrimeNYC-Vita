@@ -140,7 +140,7 @@ class BootPresenter {
         return (first<=0x35c&&last>=0x210)||(first<=0x1524&&last>=0x1518)||
                (first<=0x179c&&last>=0x1720)||(first<=0x1810&&last>=0x17fc)||
                (first<=0x18cc&&last>=0x18c8)||(first<=0x194c&&last>=0x194c)||
-               (first<=0x1b20&&last>=0x1b00)||(first<=0x1ea4&&last>=0x1ea4);
+               (first<=0x1b20&&last>=0x1b00)||(first<=0x1ea4&&last>=0x1e9c);
     }
     void resolve(){
         if(pending_&&scene_.triangles)scene_.resolve(pixels_.data(),width_,height_);
@@ -205,7 +205,7 @@ class BootPresenter {
     void method(vita_guest::PageTable& pages,uint32_t m,uint32_t val){
         if(m>=0x1760&&m<=0x179c)fx_.state(m,val);
         switch(m){
-        case 0x1720:case 0x172c:case 0x1730:case 0x176c:case 0x1770:case 0x1760:case 0x1ea4:scene_.state(m,val);break;
+        case 0x1720:case 0x172c:case 0x1730:case 0x176c:case 0x1770:case 0x1760:case 0x1e9c:case 0x1ea4:scene_.state(m,val);break;
         case 0x1810:
             if(!reuse_&&target_==back_&&primitive_==6&&enabled_){
                 // Do not replace additive lighting with its black RGB background.
@@ -354,6 +354,7 @@ public:
             scene_pass_=i<last_scene;
 #endif
             if(m==0xb80)scene_.constants(words+i,n);
+            else if(m==0xb00)scene_.program(words+i,n);
 #ifdef TCNYC_USE_GXM
             else if(m==0x1818&&native().active()&&front_end&&!reuse_&&target_==back_&&
                     blending_&&blend_src_==0x302&&!scene_.depth_write){
