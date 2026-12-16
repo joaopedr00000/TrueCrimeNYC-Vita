@@ -9,7 +9,7 @@ namespace tcnyc::vita {
 class BootImage {
     std::vector<uint8_t*> pages_;
     vita_guest::PageTable table_{nullptr};
-    std::vector<uint8_t> image_,stack_;
+    std::vector<uint8_t> image_,stack_,kernel_;
     static constexpr uint32_t stack_va=0xd0001000;
     static uint8_t* aligned(std::vector<uint8_t>& b) {
         return reinterpret_cast<uint8_t*>((reinterpret_cast<uintptr_t>(b.data())+4095u)&~uintptr_t(4095u));
@@ -67,6 +67,18 @@ public:
             if(!ref){error="section reference outside header";return false;}
             std::memcpy(ref,&one,4);++preload_count;
         }
+        // Reserved guest kernel data region, with upstream alias semantics.
+        constexpr uint32_t kernel_bytes=1024*1024;
+        kernel_.resize(kernel_bytes+4095u);auto* kd=aligned(kernel_);
+        if(!table_.map(0x80000000u,kd,kernel_bytes)||!table_.map(0xf0000000u,kd,kernel_bytes)){error="kernel data mapping failed";return false;}
+        auto wr=[&](uint32_t a,uint32_t v){std::memcpy(kd+a,&v,4);};
+        // These describe the expected guest platform, not the host Vita.
+        wr(0x100,0x20);kd[0x104]=0xd3;kd[0x105]=0xb1;
+        wr(0x110,1);wr(0x114,0x000116ceu);
+        wr(0x120,0);wr(0x124,1);wr(0x128,10000);wr(0x12c,3);
+        const char name[]="\\Device\\CdRom0\\default.xbe";
+        uint16_t len=sizeof(name)-1,cap=sizeof(name);
+        std::memcpy(kd+0x140,&len,2);std::memcpy(kd+0x142,&cap,2);wr(0x144,0x80000148u);std::memcpy(kd+0x148,name,sizeof(name));
         // Validate and count the original imports. Do NOT bind all unknown
         // ordinals as functions: data imports require separate kernel data.
         bool end=false;
@@ -76,6 +88,19 @@ public:
             uint32_t v=0;std::memcpy(&v,p,4);
             if(!v){end=true;break;}
             if(!(v&0x80000000u)||(v&0x7fffffffu)>=400){error="invalid kernel ordinal";return false;}
+            const uint32_t ord=v&0x7fffffffu;
+            uint32_t value=0;
+            switch(ord){
+                case 322:value=0x80000100u;break;case 324:value=0x80000110u;break;
+                case 164:value=0x80000120u;break;case 89:value=0x80000124u;break;
+                case 157:value=0x80000128u;break;case 40:value=0x8000012cu;break;case 326:value=0x80000140u;break;
+                // Unsupported data exports, especially keys, stay unbound.
+                case 156:case 41:case 42:case 356:case 323:case 325:case 353:case 354:case 355:
+                case 16:case 71:case 259:case 357:case 22:case 30:case 31:case 64:case 70:case 240:case 249:
+                case 88:case 120:case 154:case 321:break;
+                default:value=0xfe000000u+ord*4;break;
+            }
+            if(value)std::memcpy(p,&value,4);
             ++import_count;
         }
         if(!end){error="unterminated kernel imports";return false;}
