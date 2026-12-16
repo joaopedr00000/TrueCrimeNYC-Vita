@@ -26,7 +26,8 @@ public:
         for(auto& s:slots)if(s.live&&s.key==key){
             if(frame<s.used_at||fence<s.fence)return false;
             s.used_at=frame;s.fence=fence;return true;
-        }return false;
+        }
+        return false;
     }
     bool oldest(uint64_t completed,uint64_t& key)const{
         const Slot* best=nullptr;
