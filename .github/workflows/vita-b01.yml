@@ -39,3 +39,17 @@ jobs:
           test -x /tmp/nyc-codegen/xbe_recomp
           test -x /tmp/nyc-codegen/grid_patch
           python3 -m py_compile platform/vita/b01/host_codegen/generate.py
+      - name: Stage open-source host tools and configuration only
+        run: |
+          mkdir -p /tmp/nyc-host-bundle/bin /tmp/nyc-host-bundle/sdk
+          cp /tmp/nyc-codegen/xbe_recomp /tmp/nyc-codegen/grid_patch /tmp/nyc-host-bundle/bin/
+          cp -r config /tmp/nyc-host-bundle/
+          cp -r sdk/xdk /tmp/nyc-host-bundle/sdk/
+          cp LICENSE /tmp/nyc-host-bundle/
+          cp sdk/LICENSE sdk/THIRD_PARTY.txt /tmp/nyc-host-bundle/sdk/
+          tar -C /tmp/nyc-host-bundle -czf /tmp/nyc-host-tools.tar.gz .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nyc-host-tools
+          path: /tmp/nyc-host-tools.tar.gz
+          retention-days: 3
