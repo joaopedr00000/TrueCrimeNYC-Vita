@@ -220,6 +220,7 @@ int main(){
         }
         assert(hud.decode(ram,2,2,0,packet.data(),packet.size()));
         assert(hud.inline_quads==1&&hud.pixels()[3]==0xff123456);
+        assert(hud.inline_packets==1&&!hud.inline_reject_format&&!hud.inline_reject_coords);
     }
     BootPresenter renderer;
     const uint32_t p[]={0x417fc,8,0x4194c,0xff123456,

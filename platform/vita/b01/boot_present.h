@@ -166,7 +166,7 @@ class BootPresenter {
         return out;
     }
     void quad(vita_guest::PageTable& pages){
-        if(target_!=back_)return;
+        if(target_!=back_){++ui_reject_target;return;}
         const auto &a=verts_[0],&b=verts_[1],&c=verts_[2],&d=verts_[3];
         for(auto v:verts_)for(float f:{v.x,v.y,v.u,v.v})
             if(!std::isfinite(f)||std::abs(f)>16384){++skipped;return;}
@@ -175,9 +175,9 @@ class BootPresenter {
 #ifdef TCNYC_USE_GXM
             // The textured GXM path uses all four corners. The software
             // sampler and solid fill only support axis-aligned rectangles.
-            if(!scene_.native.active())
+            if(!front_end||!scene_.native.active()||!enabled_||!texcoord_)
 #endif
-            {++skipped;return;}
+            {++skipped;++ui_reject_rotated;return;}
         }
         const int x0=std::max(0,int(std::round(std::min({a.x,b.x,c.x,d.x}))));
         const int y0=std::max(0,int(std::round(std::min({a.y,b.y,c.y,d.y}))));
@@ -185,10 +185,10 @@ class BootPresenter {
         const int y1=std::min(int(height_),int(std::round(std::max({a.y,b.y,c.y,d.y}))));
         if(x0>=x1||y0>=y1)return;
         BootTexture texture;
-        if(enabled_&&texcoord_&&!texture.bind(pages,offset_,format_,size_,stride_,palette_)){++skipped;return;}
+        if(enabled_&&texcoord_&&!texture.bind(pages,offset_,format_,size_,stride_,palette_)){++skipped;++ui_reject_texture;last_ui_format=(format_>>8)&255;return;}
         // Secondary render targets do not contain a guest CPU image.
         if(texture.src&&std::find(targets_.begin(),targets_.begin()+targets_used_,offset_)!=
-           targets_.begin()+targets_used_){++skipped;return;}
+           targets_.begin()+targets_used_){++skipped;++ui_reject_surface;return;}
         ++quads;
         if(texture.src)++textured;
 #ifdef TCNYC_USE_GXM
@@ -216,11 +216,19 @@ class BootPresenter {
     // Restore original screen-space inline quads (including gameplay HUD).
     // Reject unknown formats and all 3D/clip-space packets.
     bool inline_hud(vita_guest::PageTable& pages,const uint32_t* p,unsigned n){
-        if(primitive_!=8||target_!=back_||scene_.depth_write)return false;
+        ++inline_packets;
+        if(primitive_!=8){++inline_reject_primitive;return false;}
+        if(target_!=back_){++inline_reject_target;return false;}
+        if(scene_.depth_write){++inline_reject_depth;return false;}
         const auto stride=fx_.screen_stride(enabled_);
-        if(!stride||!n||n%(4*stride))return false;
+        if(!stride||!n||n%(4*stride)){
+            ++inline_reject_format;
+            last_inline_words=n;last_inline_pos=fx_.format[0];
+            last_inline_uv=fx_.format[2];last_inline_color=fx_.format[3];
+            return false;
+        }
         for(unsigned i=0;i<n;i+=4*stride)
-            if(!fx_.screen_quad(p+i,stride,width_,height_))return false;
+            if(!fx_.screen_quad(p+i,stride,width_,height_)){++inline_reject_coords;return false;}
         const auto saved=verts_;const auto saved_color=color_;const auto saved_uv=texcoord_;
         texcoord_=enabled_;
         for(unsigned i=0;i<n;i+=4*stride){
@@ -342,6 +350,11 @@ class BootPresenter {
 #endif
 public:
     uint32_t quads=0,textured=0,skipped=0,inline_quads=0;
+    // Cumulative diagnostics; avoid logging every push-buffer packet.
+    unsigned inline_packets=0,inline_reject_primitive=0,inline_reject_target=0,
+             inline_reject_depth=0,inline_reject_format=0,inline_reject_coords=0;
+    unsigned last_inline_words=0,last_inline_pos=0,last_inline_uv=0,last_inline_color=0;
+    unsigned ui_reject_rotated=0,ui_reject_target=0,ui_reject_texture=0,ui_reject_surface=0,last_ui_format=0;
     static uint32_t abgr(uint32_t c){return 0xff000000u|((c&255)<<16)|(c&0xff00)|((c>>16)&255);}
 #ifdef TCNYC_USE_GXM
     NativeScene& native(){return scene_.native;}
