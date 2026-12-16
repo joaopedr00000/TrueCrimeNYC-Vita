@@ -1,0 +1,122 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+#include <array>
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <cstdint>
+#include <cerrno>
+#ifdef __vita__
+#include <psp2/io/stat.h>
+#include <psp2/io/dirent.h>
+#else
+#include <sys/stat.h>
+#include <dirent.h>
+#endif
+namespace tcnyc::vita {
+class BootFiles {
+    struct File {FILE* fp=nullptr;std::string path;uint64_t size=0,pos=0;bool used=false,dir=false;};
+    std::array<File,64> files_{};
+    std::string root_;
+    static constexpr uint32_t handle_base=0x4000;
+    static std::string upper(std::string s){for(auto& c:s)if(c>='a'&&c<='z')c=char(c-32);return s;}
+    static bool stat_path(const std::string& p,uint64_t& size,bool& dir){
+#ifdef __vita__
+        SceIoStat st{};if(sceIoGetstat(p.c_str(),&st)<0)return false;
+        size=static_cast<uint64_t>(st.st_size);dir=SCE_S_ISDIR(st.st_mode);
+#else
+        struct stat st{};if(lstat(p.c_str(),&st)||S_ISLNK(st.st_mode))return false;
+        size=static_cast<uint64_t>(st.st_size);dir=S_ISDIR(st.st_mode);
+#endif
+        return true;
+    }
+    static std::string match(const std::string& parent,const std::string& name){
+        uint64_t size=0;bool dir=false;
+        const auto exact=parent+"/"+name;if(stat_path(exact,size,dir))return exact;
+        const auto wanted=upper(name);std::string found;
+#ifdef __vita__
+        SceUID fd=sceIoDopen(parent.c_str());if(fd<0)return {};
+        SceIoDirent ent{};while(sceIoDread(fd,&ent)>0){if(upper(ent.d_name)==wanted){found=parent+"/"+ent.d_name;break;}ent={};}
+        sceIoDclose(fd);
+#else
+        DIR* fd=opendir(parent.c_str());if(!fd)return {};
+        while(auto* e=readdir(fd)){if(upper(e->d_name)==wanted){found=parent+"/"+e->d_name;break;}}
+        closedir(fd);
+#endif
+        return !found.empty()&&stat_path(found,size,dir)?found:std::string{};
+    }
+    File* file(uint32_t h){if(h<handle_base||(h-handle_base)%4)return nullptr;const auto i=(h-handle_base)/4;return i<files_.size()&&files_[i].used?&files_[i]:nullptr;}
+public:
+    ~BootFiles(){for(auto& f:files_)if(f.fp)std::fclose(f.fp);}
+    void root_from_xbe(const char* xbe){root_=xbe;auto p=root_.find_last_of("/\\");root_=p==std::string::npos?".":root_.substr(0,p);}
+    bool close(uint32_t h){auto* f=file(h);if(!f)return false;if(f->fp)std::fclose(f->fp);*f=File{};return true;}
+    // Only extracted disc files and existing sandboxed partitions. Never map a guest
+    // path to a raw Vita device or arbitrary host path.
+    uint32_t open(std::string name,uint32_t root_handle,uint32_t access,uint32_t options,uint32_t disposition,uint32_t& handle,std::string& resolved){
+        for(auto& c:name)if(c=='\\')c='/';
+        auto up=upper(name);std::string current,rest;
+        if(root_handle){
+            auto* f=file(root_handle);if(!f||!f->dir)return 0xc0000008u;
+            current=f->path;rest=name;
+        }else{
+            if(up.rfind("/??/",0)==0){name.erase(0,4);up.erase(0,4);}
+            if(up.rfind("D:",0)==0){current=root_;rest=name.substr(2);}
+            else if(up=="/DEVICE/CDROM0"||up.rfind("/DEVICE/CDROM0/",0)==0){current=root_;rest=name.substr(14);}
+            else{
+                const std::string prefix="/DEVICE/HARDDISK0/PARTITION";
+                if(up.rfind(prefix,0)!=0||up.size()<=prefix.size())return 0xc000003au;
+                const auto n=up[prefix.size()];
+                if(n<'1'||n>'5'||(up.size()>prefix.size()+1&&up[prefix.size()+1]!='/'))return 0xc000003au;
+                current=root_+"/partitions/"+std::string(1,"ECXYZ"[n-'1']);rest=name.substr(prefix.size()+1);
+            }
+        }
+        if((access&0x40000000u)||(access&2u)||(options&0x1000u)||(disposition!=1&&disposition!=3))return 0xc0000022u;
+        size_t pos=0;
+        while(pos<rest.size()){
+            auto end=rest.find('/',pos);if(end==std::string::npos)end=rest.size();
+            auto part=rest.substr(pos,end-pos);pos=end+1;if(part.empty()||part==".")continue;
+            if(part==".."||part.find(':')!=std::string::npos||part.find('\0')!=std::string::npos)return 0xc0000033u;
+            auto next=match(current,part);
+            if(next.empty()){resolved=current+"/"+part;return 0xc0000034u;}
+            current=std::move(next);
+        }
+        resolved=current;
+        uint64_t size=0;bool dir=false;
+        if(!stat_path(current,size,dir))return 0xc0000034u;
+        if((options&1u)&&!dir)return 0xc0000103u;
+        if((options&0x40u)&&dir)return 0xc00000bau;
+        for(size_t i=0;i<files_.size();++i){
+            auto& f=files_[i];if(f.used)continue;
+            FILE* fp=dir?nullptr:std::fopen(current.c_str(),"rb");
+            if(!dir&&!fp)return 0xc0000022u;
+            f.path=current;f.size=size;f.fp=fp;f.dir=dir;f.used=true;f.pos=0;
+            handle=handle_base+uint32_t(i)*4;return 0;
+        }
+        return 0xc0000017u;
+    }
+    uint32_t read(uint32_t h,uint8_t* dst,uint32_t bytes,bool explicit_offset,uint64_t offset,uint32_t& done){
+        done=0;auto* f=file(h);if(!f||!f->fp)return 0xc0000008u;
+        if(!explicit_offset)offset=f->pos;
+        if(offset>0x7fffffffull)return 0xc000000du; // bounded stdio seek on ARM
+        if(std::fseek(f->fp,static_cast<long>(offset),SEEK_SET))return 0xc0000185u;
+        std::clearerr(f->fp);
+        if(bytes)done=static_cast<uint32_t>(std::fread(dst,1,bytes,f->fp));
+        f->pos=offset+done;
+        if(std::ferror(f->fp))return 0xc0000185u;
+        return bytes&&!done?0xc0000011u:0;
+    }
+    uint32_t info(uint32_t h,uint32_t cls,uint8_t* out,uint32_t len,uint32_t& done){
+        done=0;auto* f=file(h);if(!f)return 0xc0000008u;
+        const uint32_t need=cls==5?24:cls==14?8:cls==4?40:0;
+        if(!need)return 0xc000000du;
+        if(len<need)return 0xc0000023u;
+        std::memset(out,0,need);
+        auto w32=[&](size_t p,uint32_t v){std::memcpy(out+p,&v,4);};
+        auto w64=[&](size_t p,uint64_t v){std::memcpy(out+p,&v,8);};
+        if(cls==5){w64(0,(f->size+4095)&~4095ull);w64(8,f->size);w32(16,1);out[21]=f->dir;}
+        else if(cls==14)w64(0,f->pos);
+        else w32(32,f->dir?0x10:0x80);
+        done=need;return 0;
+    }
+};
+}
