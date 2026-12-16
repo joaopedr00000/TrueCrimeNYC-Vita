@@ -20,3 +20,13 @@ Do not upload the XBE, generated code or game assets. Output directory must be n
 
 ## Remaining gates
 Actual guest generation and audit, ARMv7 memory runtime, GXM context and drawing, asset loader and services, original menus and gameplay, hardware profiling. No official release.
+
+## Verified local code generation
+- Host tool build succeeded in Actions run 49699550516; diagnostic ARM and host regressions also passed.
+- The compiled host tools were brought into the isolated local environment via Actions artifact 16953098967 (tools and public config only).
+- The provided matching XBE was processed locally with xbe_recomp; grid_patch completed (64 files, 20 sites).
+- Recompiler reported 12,638 functions, 801,256 analyzed instructions, 677 jump tables, 3 callback entries; 11/18 sections selected as code. These are static-analysis results, not execution coverage.
+- All 64 generated C++ partitions exist (115,020,310 bytes, 1,927,332 lines). Lexical count: 282,171 X86_MEM* calls, 40,902 X86_PTR calls, 1,221 x86_trap calls. No literal base+offset candidates in these 64 generated partitions, but runtime and emitter still require separate audit.
+- Some instructions are reported unimplemented; overlapping/gap-fill decodes can include noncode, so do not infer actual runtime failures from the static count. Instrument reached traps and stop on unexpected operations.
+- X86_PTR is used for bulk access; do not replace it with a sizeof(T)-only span check. Audit lengths and page boundaries for bulk operations and preserve alias semantics. No generated source or executable uploaded.
+- Game ARMv7 compilation/link/runtime, graphics and gameplay are still unverified.
