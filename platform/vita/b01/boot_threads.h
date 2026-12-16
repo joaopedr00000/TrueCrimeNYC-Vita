@@ -324,6 +324,27 @@ public:
             std::fprintf(log_,"[bound=unknown] native_thread_created ordinal=%u id=%x stack=%u tls=%u suspended=%d\n",ord,id(w->index),stack,tls,int(suspended));std::fflush(log_);
             ret(0,ord==255?10:5);return true;
         }
+        if(ord==67||ord==69){
+            auto str=[&](uint32_t addr,std::string& out){
+                auto* s=x86_guest_span(base_,addr,8);uint16_t n=0,cap=0;
+                std::memcpy(&n,s,2);std::memcpy(&cap,s+2,2);
+                if(n>cap||n>1024)return false;
+                if(n)out.assign(reinterpret_cast<const char*>(x86_guest_span(base_,read(addr+4),n)),n);
+                return out.find('\0')==std::string::npos;
+            };
+            std::string name,target;
+            if(!str(a(0),name)||(ord==67&&!str(a(1),target)))return false;
+            const uint32_t st=ord==67?files_.create_link(name,target):files_.delete_link(name);
+            std::fprintf(log_,"[bound=unknown] symbolic_link ordinal=%u name=%s target=%s status=%08x\n",ord,name.c_str(),target.c_str(),st);std::fflush(log_);
+            ret(st,ord==67?2:1);return true;
+        }
+        if(ord==289){
+            const uint32_t dst=a(0),src=a(1);uint16_t n=0,cap=0;
+            if(src){
+                for(uint32_t i=0;i<65534;++i){if(!*x86_guest_span(base_,src+i,1)){n=static_cast<uint16_t>(i);cap=n+1;break;}if(i==65533)return false;}
+            }
+            auto* p=x86_guest_span(base_,dst,8);std::memcpy(p,&n,2);std::memcpy(p+2,&cap,2);write(dst+4,src);ret(0,2);return true;
+        }
         if(ord==202||ord==190){
             const uint32_t hp=a(0),attrs=a(2),iosb=a(3),options=a(ord==202?5:8);
             x86_guest_span(base_,hp,4);if(iosb)x86_guest_span(base_,iosb,8);
