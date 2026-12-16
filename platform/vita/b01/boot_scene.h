@@ -97,6 +97,7 @@ class BootScene {
 public:
 #ifdef TCNYC_USE_GXM
     NativeScene native;
+    const float* transform()const{return matrix();}
 #endif
     unsigned triangles=0,skinned=0;
     bool depth_write=true,opaque=false;

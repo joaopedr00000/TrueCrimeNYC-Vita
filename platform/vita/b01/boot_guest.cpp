@@ -403,7 +403,7 @@ X86_FUNC(sub_002BECC0) {
             swap,used,unsigned(decoded),presenter.quads,presenter.textured,presenter.skipped,presenter.triangles(),presenter.skinned());
 #ifdef TCNYC_USE_GXM
         const auto& engine=presenter.native();
-        std::fprintf(out,"[build=B38] gpu_draws=%u gpu_dropped=%u arena_bytes=%u resident_bytes=%u geometry_bytes=%u ui_bytes=%u\n",engine.calls,engine.dropped,engine.used(),engine.resident_bytes(),engine.geometry_bytes(),engine.ui_bytes());
+        std::fprintf(out,"[build=B38] gpu_draws=%u gpu_dropped=%u arena_bytes=%u resident_bytes=%u geometry_bytes=%u ui_bytes=%u fx=%u texture_hits=%u texture_uploads=%u fence_us=%llu\n",engine.calls,engine.dropped,engine.used(),engine.resident_bytes(),engine.geometry_bytes(),engine.ui_bytes(),engine.effects,engine.hits,engine.uploads,static_cast<unsigned long long>(engine.fence_us));
 #endif
         std::fflush(out);
     }

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 #include "boot_device.h"
+#include "boot_effects.h"
 #include "boot_scene.h"
 #include <cmath>
 #include <vector>
@@ -123,6 +124,10 @@ struct BootTexture {
 
 class BootPresenter {
     BootScene scene_;
+    InlineFx fx_;
+#ifdef TCNYC_USE_GXM
+    bool scene_pass_=false;
+#endif
     bool pending_=false,reuse_=false;
     bool blending_=false,alpha_test_=false;
     uint32_t blend_src_=1,blend_dst_=0;
@@ -133,7 +138,7 @@ class BootPresenter {
     // start outside a range but increment into it.
     static bool relevant(unsigned first,unsigned last){
         return (first<=0x35c&&last>=0x210)||(first<=0x1524&&last>=0x1518)||
-               (first<=0x1770&&last>=0x1720)||(first<=0x1810&&last>=0x17fc)||
+               (first<=0x179c&&last>=0x1720)||(first<=0x1810&&last>=0x17fc)||
                (first<=0x18cc&&last>=0x18c8)||(first<=0x194c&&last>=0x194c)||
                (first<=0x1b20&&last>=0x1b00)||(first<=0x1ea4&&last>=0x1ea4);
     }
@@ -177,7 +182,10 @@ class BootPresenter {
         if(texture.src)++textured;
 #ifdef TCNYC_USE_GXM
         if(scene_.native.active()){
-            scene_.native.overlay(texture,verts_,color_,width_,height_);return;
+            // Early city quads belong to the offscreen pass. Composing here
+            // would discard subsequent light packets and cache a partial city.
+            const bool city=front_end&&scene_pass_&&!reuse_;
+            scene_.native.overlay(texture,verts_,color_,width_,height_,city);return;
         }
 #endif
         resolve();
@@ -195,6 +203,7 @@ class BootPresenter {
         }
     }
     void method(vita_guest::PageTable& pages,uint32_t m,uint32_t val){
+        if(m>=0x1760&&m<=0x179c)fx_.state(m,val);
         switch(m){
         case 0x1720:case 0x172c:case 0x1730:case 0x176c:case 0x1770:case 0x1760:case 0x1ea4:scene_.state(m,val);break;
         case 0x1810:
@@ -325,12 +334,39 @@ public:
                 scene_.resolve(pixels_.data(),width,height);
             }else pixels_.assign(width*height,0xff000000);
         }else if(width_!=width||height_!=height)return false;
+#ifdef TCNYC_USE_GXM
+        size_t last_scene=0;
+        if(front_end&&!reuse_&&native().active()){
+            for(size_t k=0;k<count;){
+                const auto header=words[k],n=(header>>18)&2047,m=header&0x1fff;
+                if(n>count-k-1)return false;
+                if(n&&(m==0x1810||m==0x1818))last_scene=k+1;
+                k+=n+1;
+            }
+        }
+#endif
         for(size_t i=0;i<count;){
             const uint32_t header=words[i++],n=(header>>18)&2047;
             if(n>count-i)return false;
             if(!n)continue;
             const uint32_t m=header&0x1fff,step=(header&0x40000000u)?0:4;
+#ifdef TCNYC_USE_GXM
+            scene_pass_=i<last_scene;
+#endif
             if(m==0xb80)scene_.constants(words+i,n);
+#ifdef TCNYC_USE_GXM
+            else if(m==0x1818&&native().active()&&front_end&&!reuse_&&target_==back_&&
+                    blending_&&blend_src_==0x302&&!scene_.depth_write){
+                const auto* p=words+i;
+                if(primitive_==6&&!enabled_&&blend_dst_==0x303&&fx_.wash(p,n,width,height)){
+                    native().wash(p[4]);
+                }else if(primitive_==8&&enabled_&&blend_dst_==1&&fx_.particles(p,n)){
+                    BootTexture tex;
+                    if(tex.bind(pages,offset_,format_,size_,stride_,palette_)&&tex.blocks&&tex.w<=128&&tex.h<=128)
+                        native().particles(tex,scene_.transform(),p,n);
+                }
+            }
+#endif
             else if(relevant(m,m+step*(n-1)))
                 for(uint32_t j=0;j<n;++j)method(pages,m+step*j,words[i+j]);
             i+=n;

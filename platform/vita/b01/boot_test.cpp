@@ -25,6 +25,25 @@ void x86_icall(X86Context& ctx,uint8_t* base,uint32_t fn){
 int main(){
     assert(BootPad::axis(0)==-32768&&BootPad::axis(255)==32767);
     for(int i=117;i<=138;++i)assert(BootPad::axis(i)==0);
+    InlineFx fx;
+    for(unsigned i=0;i<16;++i)fx.state(0x1760+4*i,2);
+    fx.state(0x1760,0x32);fx.state(0x1768,0x22);fx.state(0x176c,0x40);
+    uint32_t lights[24]{};
+    assert(fx.particles(lights,24)&&!fx.particles(lights,23));
+    lights[0]=0x7fc00000;
+    assert(!fx.particles(lights,24));
+    lights[0]=0;lights[11]=0xff;
+    assert(!fx.particles(lights,24));
+    assert(InlineFx::premultiply(0x80ff0000u)==128);
+    assert(InlineFx::premultiply(0x0000ffffu)==0);
+    fx.state(0x1760,0x42);fx.state(0x1768,2);
+    uint32_t wash[20]{};
+    for(unsigned i=0;i<4;++i){
+        float xyzw[]={i<2?-.5f:639.5f,i%2?-.5f:479.5f,0,1};
+        std::memcpy(wash+5*i,xyzw,16);
+    }
+    assert(fx.wash(wash,20,640,480)&&!fx.wash(wash,19,640,480));
+    assert(!fx.wash(wash,20,640,481));
     BootPad controller;
     std::array<uint8_t,18> input{};
     controller.rear_contact(input,960,220);
