@@ -1,0 +1,40 @@
+name: Export VitaSDK and open port source for offline compilation
+on:
+  push:
+    branches: ['vita/b01-memory-probe']
+    paths: ['.github/workflows/vita-offline-toolchain.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  sdk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: xerpi/libvita2d
+          ref: a8f15ab09d5233f0a4e4ad0e8f6ade0da888cbed
+          path: .ci-vita2d
+          persist-credentials: false
+      - name: Install VitaSDK
+        run: bash .github/workflows/install-vitasdk.sh
+      - name: Build pinned libvita2d
+        run: |
+          cd .ci-vita2d/libvita2d
+          make source/vita2d.o source/vita2d_texture.o source/utils.o source/vita2d_draw.o CFLAGS="-O3 -Iinclude -ffunction-sections"
+          arm-vita-eabi-ar rcs libvita2d.a shader/compiled/*.o source/vita2d.o source/vita2d_texture.o source/utils.o source/vita2d_draw.o
+          cp libvita2d.a "$VITASDK/arm-vita-eabi/lib/"
+          cp include/vita2d.h "$VITASDK/arm-vita-eabi/include/"
+      - name: Archive toolchain and source
+        run: |
+          mkdir -p /tmp/tcnyc-export
+          tar -C "$(dirname "$VITASDK")" -czf /tmp/tcnyc-export/vitasdk.tar.gz "$(basename "$VITASDK")"
+          git archive --format=tar.gz HEAD platform/vita/b01 sdk/runtime config sdk/xdk LICENSE > /tmp/tcnyc-export/port-source.tar.gz
+          sha256sum /tmp/tcnyc-export/*.tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tcnyc-offline-toolchain
+          path: /tmp/tcnyc-export/*.tar.gz
+          compression-level: 0
+          retention-days: 1
