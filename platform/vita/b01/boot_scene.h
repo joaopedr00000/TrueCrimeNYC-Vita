@@ -142,15 +142,19 @@ public:
 #ifdef TCNYC_USE_GXM
         if(native.active()){
             const auto prefix=std::min(run_,2u);
+            // Decode the last two vertices once; they also seed the next strip.
+            const auto last=unpack(p+(n-1)*stride,skin?skin+12*(n-1):nullptr);
+            const auto penultimate=n>=2?unpack(p+(n-2)*stride,skin?skin+12*(n-2):nullptr):tail_[1];
             auto point=[&](unsigned i){
                 if(i<prefix)return tail_[2-prefix+i];
                 const auto j=i-prefix;
+                if(j==n-1)return last;
+                if(n>=2&&j==n-2)return penultimate;
                 return unpack(p+j*stride,skin?skin+12*j:nullptr);
             };
             native.strip(tex,matrix(),n+prefix,point,depth_write,opaque);
             if(n+prefix>2)triangles+=n+prefix-2;
-            const auto last=point(prefix+n-1);
-            if(prefix+n>=2)tail_[0]=point(prefix+n-2);
+            if(prefix+n>=2)tail_[0]=penultimate;
             tail_[1]=last;run_+=n;
             return;
         }

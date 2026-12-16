@@ -50,7 +50,7 @@ struct BootDevice {
         auto* ramp=x86_guest_span(base,device+0x1e04,768);
         for(unsigned i=0;i<768;++i)ramp[i]=uint8_t(i);
         if(result)X86_MEM32(result)=device;
-        std::fprintf(log,"[build=B35] hle_create_device buffers=%08x,%08x,%08x depth=%08x scratch=%08x size=%ux%u renderer=partial\n",
+        std::fprintf(log,"[build=B36] hle_create_device buffers=%08x,%08x,%08x depth=%08x scratch=%08x size=%ux%u renderer=partial\n",
                      color[0],color[1],color[2],depth,scratch,width,height);
         std::fflush(log);
         return 0;
