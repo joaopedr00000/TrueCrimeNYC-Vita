@@ -22,21 +22,21 @@ struct Stop {int status;};
 void preview_original_legal(){
     constexpr uint32_t w=960,h=544,bytes=w*h*4;
     FILE* f=std::fopen("app0:legal-preview.rgba","rb");
-    if(!f){std::fprintf(out,"[build=B16] preview=absent\n");return;}
+    if(!f){std::fprintf(out,"[build=B17] preview=absent\n");return;}
     const SceUID uid=sceKernelAllocMemBlock("tcnyc_legal",SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,2*1024*1024,nullptr);
     void* ptr=nullptr;
     if(uid<0||sceKernelGetMemBlockBase(uid,&ptr)<0||!ptr){
         if(uid>=0)sceKernelFreeMemBlock(uid);
-        std::fclose(f);std::fprintf(out,"[build=B16] preview=alloc_failed\n");return;
+        std::fclose(f);std::fprintf(out,"[build=B17] preview=alloc_failed\n");return;
     }
     const size_t n=std::fread(ptr,1,bytes,f);
     std::fclose(f);
-    if(n!=bytes){sceKernelFreeMemBlock(uid);std::fprintf(out,"[build=B16] preview=invalid_size\n");return;}
+    if(n!=bytes){sceKernelFreeMemBlock(uid);std::fprintf(out,"[build=B17] preview=invalid_size\n");return;}
     SceDisplayFrameBuf fb{};
     fb.size=sizeof(fb);fb.base=ptr;fb.pitch=w;fb.pixelformat=SCE_DISPLAY_PIXELFORMAT_A8B8G8R8;fb.width=w;fb.height=h;
     const int rc=sceDisplaySetFrameBuf(&fb,SCE_DISPLAY_SETBUF_NEXTFRAME);
-    if(rc<0){sceKernelFreeMemBlock(uid);std::fprintf(out,"[build=B16] preview=display_failed rc=%08x\n",unsigned(rc));return;}
-    std::fprintf(out,"[build=B16] preview=original_legal_asset display_rc=%d engine_frame=0\n",rc);std::fflush(out);
+    if(rc<0){sceKernelFreeMemBlock(uid);std::fprintf(out,"[build=B17] preview=display_failed rc=%08x\n",unsigned(rc));return;}
+    std::fprintf(out,"[build=B17] preview=original_legal_asset display_rc=%d engine_frame=0\n",rc);std::fflush(out);
     // Keep CDRAM allocated for process lifetime while scanout can reference it.
     // The original entry runs after the preview, with no false GPU emulation.
     for(unsigned i=0;i<120;++i){if(sceDisplayWaitVblankStart()<0)break;}
@@ -54,7 +54,7 @@ void x86_kernel(X86Context& ctx,uint8_t* base,uint32_t ordinal){
     uint32_t ret=0;
     auto* t=reinterpret_cast<vita_guest::PageTable*>(base);
     if(auto* p=t->span(ctx.esp,4))std::memcpy(&ret,p,4);
-    if(ordinal==301){std::fprintf(out,"[build=B16] dispatch ordinal=301 guest=%08x\n",ret);std::fflush(out);}
+    if(ordinal==301){std::fprintf(out,"[build=B17] dispatch ordinal=301 guest=%08x\n",ret);std::fflush(out);}
     if(threads && threads->dispatch(ctx,ordinal))return;
     stop("kernel_export_unimplemented",ret,ordinal);
 }
@@ -76,14 +76,14 @@ int main(int argc,char** argv){
 #ifdef __vita__
     (void)argc; (void)argv;
     sceIoMkdir("ux0:data/TrueCrimeNYC",0777);
-    out=std::fopen("ux0:data/TrueCrimeNYC/boot-b16.log","w");
+    out=std::fopen("ux0:data/TrueCrimeNYC/boot-b17.log","w");
     if(!out)return 1;
     const char* path="ux0:data/TrueCrimeNYC/default.xbe";
 #else
     if(argc!=2){std::fprintf(stderr,"usage: boot_guest /path/to/default.xbe\n");return 1;}
     const char* path=argv[1];
 #endif
-    std::fprintf(out,"[build=B16] native_entry revision=b16-directory-persistence-v1\n");
+    std::fprintf(out,"[build=B17] native_entry revision=b17-directory-access-v1\n");
     std::fflush(out);
     int status=1;
 #ifdef __vita__
