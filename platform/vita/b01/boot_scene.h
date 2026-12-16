@@ -5,6 +5,7 @@
 #include <array>
 #include <cmath>
 #include <vector>
+#include "boot_mesh.h"
 #include "boot_gxm.h"
 
 namespace tcnyc::vita {
@@ -23,7 +24,7 @@ class BootScene {
     bool scale_uv_=false;
     unsigned instruction_word_=0;
     uint32_t instruction_[4]{};
-    struct Point {float x,y,z,u,v;};
+    using Point=MeshPoint;
     Point unpack(const uint8_t* p,const uint8_t* skin)const{
         int16_t uv[2];
         std::memcpy(uv,p+(skin?16:10),4);
@@ -165,9 +166,12 @@ public:
 #ifdef TCNYC_USE_GXM
         if(native.active()){
             const auto prefix=std::min(run_,2u);
+            const Point* cached=animated?nullptr:native.mesh.get(p,n,uv_scale(),
+                [this](const uint8_t* src){return unpack(src,nullptr);});
             auto decode_point=[&](unsigned i){
                 if(i<prefix)return tail_[2-prefix+i];
                 const auto j=i-prefix;
+                if(cached)return cached[j];
                 return unpack(p+j*stride,skin?skin+12*j:nullptr);
             };
             const unsigned total=prefix+n;
@@ -179,7 +183,7 @@ public:
                 if(total>=2&&i==total-2)return previous;
                 return decode_point(i);
             };
-            native.strip(tex,matrix(),total,point,depth_write,opaque);
+            native.strip(tex,matrix(),total,point,depth_write,opaque,cached,prefix);
             if(total>2)triangles+=total-2;
             if(total>=2)tail_[0]=previous;
             tail_[1]=last;run_+=n;

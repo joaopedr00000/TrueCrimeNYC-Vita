@@ -25,6 +25,17 @@ void x86_icall(X86Context& ctx,uint8_t* base,uint32_t fn){
     ++calls;ctx.eax=0;
 }
 int main(){
+    {
+        MeshCache mesh;
+        uint8_t stream[14*256]{};
+        auto decode=[](const uint8_t* p){return MeshPoint{float(p[0]),0,0,0,0};};
+        assert(!mesh.get(stream,257,1,decode));
+        assert(mesh.get(stream,256,1,decode)[255].x==0);
+        assert(mesh.get(stream,256,1,decode)&&mesh.hits==1);
+        stream[14*255]=7;
+        assert(mesh.get(stream,256,1,decode)[255].x==7);
+        assert(mesh.get(stream,256,2,decode)&&mesh.misses==3&&mesh.reused==256);
+    }
     // Synthetic version 3 bank with one constant 16 kHz mono IMA block.
     BootAudio sfx;
     FILE* db=std::tmpfile();FILE* wb=std::tmpfile();

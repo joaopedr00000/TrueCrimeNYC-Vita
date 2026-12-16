@@ -2,6 +2,7 @@
 #pragma once
 #ifdef TCNYC_USE_GXM
 #include <vita2d.h>
+#include "boot_mesh.h"
 #include "boot_effects.h"
 #include "boot_parallel.h"
 #include <chrono>
@@ -185,6 +186,7 @@ class NativeScene {
         ++calls;
     }
 public:
+    MeshCache mesh;
     TexturePool pool;
     float projection_x=VitaViewport::projection(1.f);
     unsigned calls=0,dropped=0,hits=0,uploads=0,effects=0,merged=0;
@@ -244,7 +246,7 @@ public:
         if(reuse&&cached_)background();
     }
     template<class Texture,class PointAt>
-    void strip(const Texture& t,const float* m,unsigned n,PointAt point,bool write,bool opaque){
+    void strip(const Texture& t,const float* m,unsigned n,PointAt point,bool write,bool opaque,const MeshPoint* cached,unsigned prefix){
         if(n<3)return;
         if(n>(geometry-vb_)/sizeof(Vertex)){++dropped;return;}
         Batch b{};b.n=n;
@@ -274,7 +276,9 @@ public:
         if(!join)submit();
         const unsigned padding=join?gap:0;
         b.vertices=reinterpret_cast<Vertex*>(arena_+vb_)+padding;vb_+=(n+padding)*sizeof(Vertex);
-        for(unsigned i=0;i<n;++i){
+        static_assert(sizeof(Vertex)==sizeof(MeshPoint));
+        if(cached)std::memcpy(b.vertices+prefix,cached,(n-prefix)*sizeof(Vertex));
+        for(unsigned i=0;i<(cached?prefix:n);++i){
             const auto p=point(i);
             b.vertices[i]={p.x,p.y,p.z,p.u,p.v};
         }
