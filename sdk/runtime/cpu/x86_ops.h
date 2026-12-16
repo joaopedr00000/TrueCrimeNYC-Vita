@@ -13,6 +13,22 @@ typedef uint64_t __attribute__((aligned(1), may_alias)) x86_u64u;
 typedef float __attribute__((aligned(1), may_alias)) x86_f32u;
 typedef double __attribute__((aligned(1), may_alias)) x86_f64u;
 
+#ifdef TCNYC_VITA_SEGMENTED
+#include "vita_guest_memory.h"
+#define X86_MEM8(a) (*(uint8_t*)x86_guest_span(base,(uint32_t)(a),1))
+#define X86_MEM16(a) (*(x86_u16u*)x86_guest_span(base,(uint32_t)(a),2))
+#define X86_MEM32(a) (*(x86_u32u*)x86_guest_span(base,(uint32_t)(a),4))
+#define X86_MEM64(a) (*(x86_u64u*)x86_guest_span(base,(uint32_t)(a),8))
+#define X86_MEMF32(a) (*(x86_f32u*)x86_guest_span(base,(uint32_t)(a),4))
+#define X86_MEMF64(a) (*(x86_f64u*)x86_guest_span(base,(uint32_t)(a),8))
+#define X86_PTR(T,a) (x86_guest_typed_ptr<T>(base,(uint32_t)(a)))
+inline X86Xmm x86_guest_load_xmm(uint8_t* base,uint32_t addr) {
+    X86Xmm v; std::memcpy(&v,x86_guest_span(base,addr,16),16); return v;
+}
+inline void x86_guest_store_xmm(uint8_t* base,uint32_t addr,const X86Xmm& v) {
+    std::memcpy(x86_guest_span(base,addr,16),&v,16);
+}
+#else
 #define X86_MEM8(a) (*(uint8_t*)(base + (uint32_t)(a)))
 #define X86_MEM16(a) (*(x86_u16u*)(base + (uint32_t)(a)))
 #define X86_MEM32(a) (*(x86_u32u*)(base + (uint32_t)(a)))
@@ -20,6 +36,8 @@ typedef double __attribute__((aligned(1), may_alias)) x86_f64u;
 #define X86_MEMF32(a) (*(x86_f32u*)(base + (uint32_t)(a)))
 #define X86_MEMF64(a) (*(x86_f64u*)(base + (uint32_t)(a)))
 #define X86_PTR(T, a) ((T*)(base + (uint32_t)(a)))
+
+#endif
 
 // The recompiled code is built on the player's PC into a DLL beside the executable (app/game_code.cpp). The executable
 // exports the runtime and its overrides, which the DLL imports; a function with no override links to its body.
@@ -244,6 +262,31 @@ inline uint64_t mmx_map2(uint64_t a, uint64_t b, F f) {
 inline void x86_rep_movs(X86Context& ctx, uint8_t* base, uint32_t w) {
     uint32_t n = ctx.ecx;
     if (!n) return;
+#ifdef TCNYC_VITA_SEGMENTED
+    if (w != 1 && w != 2 && w != 4) tcnyc_guest_fault(ctx.esi,w);
+    const uint64_t bytes = uint64_t(n)*w;
+    // Guest aliases can overlap even if guest addresses do not. Test host
+    // spans, not guest addresses; keep element semantics for forward overlap.
+    auto* table = reinterpret_cast<vita_guest::PageTable*>(base);
+    if (!ctx.df && table && bytes <= 0xffffffffull) {
+        auto* src = table->span(ctx.esi,static_cast<size_t>(bytes));
+        auto* dst = table->span(ctx.edi,static_cast<size_t>(bytes));
+        if (src && dst) {
+            const auto s = reinterpret_cast<uintptr_t>(src), d = reinterpret_cast<uintptr_t>(dst);
+            if (d <= s || d-s >= bytes) {
+                std::memmove(dst,src,static_cast<size_t>(bytes));
+                ctx.esi += uint32_t(bytes); ctx.edi += uint32_t(bytes); ctx.ecx=0; return;
+            }
+        }
+    }
+    const int32_t step = ctx.df ? -int32_t(w) : int32_t(w);
+    while(ctx.ecx) {
+        uint32_t value=0;
+        std::memcpy(&value,x86_guest_span(base,ctx.esi,w),w);
+        std::memcpy(x86_guest_span(base,ctx.edi,w),&value,w);
+        ctx.esi += step; ctx.edi += step; --ctx.ecx;
+    }
+#else
     const uint64_t bytes = uint64_t(n) * w;
     const uint64_t src = ctx.esi, dst = ctx.edi;
     if (!ctx.df && bytes <= 0xFFFFFFFFull && (dst >= src + bytes || dst <= src)) {
@@ -260,11 +303,27 @@ inline void x86_rep_movs(X86Context& ctx, uint8_t* base, uint32_t w) {
         ctx.edi += d;
     }
     ctx.ecx = 0;
+#endif
 }
 
 inline void x86_rep_stos(X86Context& ctx, uint8_t* base, uint32_t w) {
     uint32_t n = ctx.ecx;
     if (!n) return;
+#ifdef TCNYC_VITA_SEGMENTED
+    if (w != 1 && w != 2 && w != 4) tcnyc_guest_fault(ctx.edi,w);
+    auto* table = reinterpret_cast<vita_guest::PageTable*>(base);
+    if (!ctx.df && w == 1 && table) {
+        if(auto* dst=table->span(ctx.edi,n)){
+            std::memset(dst,uint8_t(ctx.eax),n);ctx.edi+=n;ctx.ecx=0;return;
+        }
+    }
+    const int32_t step=ctx.df?-int32_t(w):int32_t(w);
+    const uint32_t value=ctx.eax;
+    while(ctx.ecx){
+        std::memcpy(x86_guest_span(base,ctx.edi,w),&value,w);
+        ctx.edi+=step;--ctx.ecx;
+    }
+#else
     if (!ctx.df && w == 1) {
         std::memset(base + ctx.edi, uint8_t(ctx.eax), n);
         ctx.edi += n;
@@ -278,4 +337,5 @@ inline void x86_rep_stos(X86Context& ctx, uint8_t* base, uint32_t w) {
         ctx.edi += d;
     }
     ctx.ecx = 0;
+#endif
 }
