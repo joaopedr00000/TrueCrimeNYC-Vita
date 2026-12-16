@@ -10,21 +10,21 @@ jobs:
   emulator:
     runs-on: ubuntu-latest
     steps:
-      - name: Fetch official Linux x64 emulator release
+      - name: Fetch compatible official archived Linux x64 emulator
         run: |
-          curl -fLsS --retry 2 https://api.github.com/repos/Vita3K/Vita3K/releases/tags/continuous > /tmp/release.json
+          curl -fLsS --retry 2 https://api.github.com/repos/Vita3K/Vita3K-builds/releases/tags/3923 > /tmp/release.json
           python3 - <<'PY'
           import json
           r=json.load(open('/tmp/release.json'))
           for a in r['assets']: print(a['name'],a['size'])
-          assets=[a for a in r['assets'] if a['name'] in ('ubuntu-latest.zip','ubuntu-x64-latest.zip','ubuntu-x86_64-latest.zip')]
-          if not assets: raise SystemExit('No known Linux x64 ZIP in official release')
+          assets=[a for a in r['assets'] if a['name'].lower().endswith('.appimage') and not any(x in a['name'].lower() for x in ('aarch64','arm64'))]
+          if not assets: raise SystemExit('No known Linux x64 AppImage in official release')
           open('/tmp/url','w').write(assets[0]['browser_download_url'])
           PY
-          curl -fLsS --retry 2 "$(cat /tmp/url)" -o /tmp/vita3k-linux.zip
-          unzip -tq /tmp/vita3k-linux.zip
+          curl -fLsS --retry 2 "$(cat /tmp/url)" -o /tmp/Vita3K.AppImage
+          file /tmp/Vita3K.AppImage
       - uses: actions/upload-artifact@v4
         with:
-          name: vita3k-open-source-linux
-          path: /tmp/vita3k-linux.zip
+          name: vita3k-archived-appimage
+          path: /tmp/Vita3K.AppImage
           retention-days: 1
