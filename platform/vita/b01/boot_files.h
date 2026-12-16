@@ -8,9 +8,11 @@
 #include <cerrno>
 #ifdef __vita__
 #include <psp2/io/stat.h>
+#include <psp2/appmgr.h>
 #include <psp2/io/dirent.h>
 #else
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <dirent.h>
 #endif
 namespace tcnyc::vita {
@@ -49,6 +51,41 @@ class BootFiles {
 public:
     ~BootFiles(){for(auto& f:files_)if(f.fp)std::fclose(f.fp);}
     void root_from_xbe(const char* xbe){root_=xbe;auto p=root_.find_last_of("/\\");root_=p==std::string::npos?".":root_.substr(0,p);}
+    void mount_partitions(){
+        const auto p=root_+"/partitions";
+#ifdef __vita__
+        sceIoMkdir(p.c_str(),0777);
+        for(char drive:std::string("ECXYZ"))sceIoMkdir((p+"/"+drive).c_str(),0777);
+#else
+        mkdir(p.c_str(),0700);
+        for(char drive:std::string("ECXYZ"))mkdir((p+"/"+drive).c_str(),0700);
+#endif
+    }
+    uint32_t volume(uint32_t h,uint32_t cls,uint8_t* out,uint32_t len,uint32_t& done){
+        done=0;auto* f=file(h);if(!f)return 0xc0000008u;
+        const uint32_t need=cls==3?24:cls==7?32:cls==5?16:0;
+        if(!need)return 0xc000000du;
+        if(len<need)return 0xc0000023u;
+        uint64_t total=0,free=0;
+        if(cls==3||cls==7){
+#ifdef __vita__
+            if(sceAppMgrGetDevInfo("ux0:",&total,&free)<0)return 0xc0000185u;
+#else
+            struct statvfs s{};if(statvfs(f->path.c_str(),&s))return 0xc0000185u;
+            total=uint64_t(s.f_blocks)*s.f_frsize;free=uint64_t(s.f_bavail)*s.f_frsize;
+#endif
+        }
+        std::memset(out,0,need);
+        auto w32=[&](size_t p,uint32_t v){std::memcpy(out+p,&v,4);};
+        auto w64=[&](size_t p,uint64_t v){std::memcpy(out+p,&v,8);};
+        // Virtual FATX-compatible geometry, capacity sourced from host device.
+        if(cls==3||cls==7){
+            w64(0,total/16384);w64(8,free/16384);
+            if(cls==7)w64(16,free/16384);
+            w32(cls==3?16:24,32);w32(cls==3?20:28,512);
+        }else{w32(4,42);w32(8,4);std::memcpy(out+12,"FATX",4);}
+        done=need;return 0;
+    }
     bool close(uint32_t h){auto* f=file(h);if(!f)return false;if(f->fp)std::fclose(f->fp);*f=File{};return true;}
     // Only extracted disc files and existing sandboxed partitions. Never map a guest
     // path to a raw Vita device or arbitrary host path.
