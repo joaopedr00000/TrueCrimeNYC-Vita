@@ -90,7 +90,7 @@ class BootScene {
                 const auto col=tex.sample(s<0?s+1:s,t<0?t+1:t);
                 if((col>>24)<96)continue;
                 color_[k+x]=col|0xff000000u;
-                depth_[k+x]=q;
+                if(depth_write)depth_[k+x]=q;
             }
         }
     }
@@ -99,6 +99,7 @@ public:
     NativeScene native;
 #endif
     unsigned triangles=0,skinned=0;
+    bool depth_write=true;
     void begin(){
         triangles=skinned=run_=0;
 #ifdef TCNYC_USE_GXM
@@ -146,7 +147,7 @@ public:
                 const auto j=i-prefix;
                 return unpack(p+j*stride,skin?skin+12*j:nullptr);
             };
-            native.strip(tex,matrix(),n+prefix,point);
+            native.strip(tex,matrix(),n+prefix,point,depth_write);
             if(n+prefix>2)triangles+=n+prefix-2;
             const auto last=point(prefix+n-1);
             if(prefix+n>=2)tail_[0]=point(prefix+n-2);

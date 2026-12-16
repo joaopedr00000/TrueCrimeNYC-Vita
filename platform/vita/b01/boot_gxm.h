@@ -14,7 +14,8 @@ extern "C" float _vita2d_ortho_matrix[16];
 namespace tcnyc::vita {
 class NativeScene {
     using Vertex=vita2d_texture_vertex;
-    static constexpr unsigned geometry=6<<20,ui=6<<20,textures=24<<20;
+    static constexpr unsigned geometry=12<<20,ui=8<<20;
+    unsigned textures=0;
     uint8_t* arena_=nullptr;
     unsigned vb_=0,linear_=0,resident_=0,frame_=0;
     SceGxmContext* ctx_=nullptr;
@@ -32,7 +33,8 @@ class NativeScene {
         float transform[16];
         SceGxmTexture image;
     };
-    std::vector<Batch> city_;
+    vita2d_texture* city_=nullptr;
+    bool cached_=false,world_=false;
     bool drawing_=false,record_=false;
     static unsigned spread(unsigned x){
         x=(x|(x<<8))&0x00ff00ff;
@@ -118,9 +120,29 @@ class NativeScene {
         sceGxmSetFrontDepthFunc(ctx_,fn);sceGxmSetBackDepthFunc(ctx_,fn);
         sceGxmSetFrontDepthWriteEnable(ctx_,mode);sceGxmSetBackDepthWriteEnable(ctx_,mode);
     }
-    void issue(const Batch& b){
+    void screen(){
+        depth(SCE_GXM_DEPTH_FUNC_ALWAYS,SCE_GXM_DEPTH_WRITE_DISABLED);
+        const float transform[16]={2.f/960,0,0,0,0,-2.f/544,0,0,0,0,1,0,-1,1,0,1};
+        std::memcpy(_vita2d_ortho_matrix,transform,sizeof transform);
+    }
+    void background(){
+        screen();
+        if(vita2d_pool_free_space()<256){++dropped;return;}
+        vita2d_draw_texture(city_,0,0);++calls;
+    }
+    void compose(){
+        if(!record_)return;
+        vita2d_end_drawing();
+        vita2d_wait_rendering_done();
+        vita2d_start_drawing();
+        depth(SCE_GXM_DEPTH_FUNC_ALWAYS,SCE_GXM_DEPTH_WRITE_ENABLED);
+        vita2d_clear_screen();
+        record_=false;cached_=world_;
+        background();
+    }
+    void issue(const Batch& b,bool write){
         if(vita2d_pool_free_space()<64){++dropped;return;}
-        depth(SCE_GXM_DEPTH_FUNC_LESS_EQUAL,SCE_GXM_DEPTH_WRITE_ENABLED);
+        depth(SCE_GXM_DEPTH_FUNC_LESS_EQUAL,write?SCE_GXM_DEPTH_WRITE_ENABLED:SCE_GXM_DEPTH_WRITE_DISABLED);
         std::memcpy(_vita2d_ortho_matrix,b.transform,64);
         vita2d_texture tex{};tex.gxm_tex=b.image;
         vita2d_draw_array_textured(&tex,SCE_GXM_PRIMITIVE_TRIANGLE_STRIP,b.vertices,b.n,0xffffffff);
@@ -128,11 +150,21 @@ class NativeScene {
     }
 public:
     unsigned calls=0,dropped=0;
+    bool can_reuse()const{return cached_;}
+    unsigned capacity()const{return active()?geometry+ui+textures:0;}
     unsigned used()const{return vb_+linear_+resident_;}
     bool active()const{return ctx_!=nullptr;}
     bool start(){
-        SceUID block=sceKernelAllocMemBlock("tcnyc_gpu",SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,
-                                            geometry+ui+textures,nullptr);
+        // Leave room for libvita2d color/depth surfaces, status screen
+        // and system allocations. Retry smaller arenas if CDRAM is fragmented.
+        SceKernelFreeMemorySizeInfo info{};info.size=sizeof info;
+        if(sceKernelGetFreeMemorySize(&info)<0)return false;
+        SceUID block=-1;
+        for(unsigned mib:{88u,72u,56u,40u,28u}){
+            if((mib+20u)<<20>unsigned(info.size_cdram))continue;
+            block=sceKernelAllocMemBlock("tcnyc_gpu",SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,mib<<20,nullptr);
+            if(block>=0){textures=(mib<<20)-geometry-ui;break;}
+        }
         if(block<0)return false;
         void* p=nullptr;
         if(sceKernelGetMemBlockBase(block,&p)<0||!p){sceKernelFreeMemBlock(block);return false;}
@@ -141,6 +173,7 @@ public:
             sceKernelFreeMemBlock(block);return false;
         }
         arena_=static_cast<uint8_t*>(p);ctx_=vita2d_get_context();
+        city_=vita2d_create_empty_texture_rendertarget(960,544,SCE_GXM_TEXTURE_FORMAT_A8B8G8R8);
         vita2d_set_vblank_wait(0);vita2d_set_clear_color(0xff000000);
         return true;
     }
@@ -148,21 +181,25 @@ public:
         if(!active())return;
         // Never overwrite vertices or images referenced by a pending draw.
         vita2d_wait_rendering_done();
-        ++frame_;calls=dropped=linear_=0;record_=record;
+        ++frame_;calls=dropped=linear_=vb_=0;
+        record_=city_&&record&&!reuse;
+        world_=false;
         if(!reuse){
-            city_.clear();vb_=0;
+            cached_=false;
             if(resident_>textures/2){
                 resident_=0;
                 for(auto& e:cache_)e.src=nullptr;
             }
         }
-        vita2d_start_drawing();drawing_=true;
+        if(record_){vita2d_pool_reset();vita2d_start_drawing_advanced(city_,0);}
+        else vita2d_start_drawing();
+        drawing_=true;
         depth(SCE_GXM_DEPTH_FUNC_ALWAYS,SCE_GXM_DEPTH_WRITE_ENABLED);
         vita2d_clear_screen();
-        if(reuse)for(const auto& batch:city_)issue(batch);
+        if(reuse&&cached_)background();
     }
     template<class Texture,class PointAt>
-    void strip(const Texture& t,const float* m,unsigned n,PointAt point){
+    void strip(const Texture& t,const float* m,unsigned n,PointAt point,bool write){
         if(n<3)return;
         if(n>(geometry-vb_)/sizeof(Vertex)){++dropped;return;}
         Batch b{};b.n=n;
@@ -177,23 +214,21 @@ public:
         for(unsigned i=0;i<4;++i){
             b.transform[i*4]=m[i]*(4.f*544/(3*960));
             b.transform[i*4+1]=m[i+4];
-            b.transform[i*4+2]=m[i+12]-(i==3?.01f:0.f);
+            b.transform[i*4+2]=m[i+12]-m[i+8];
             b.transform[i*4+3]=m[i+12];
         }
-        issue(b);
-        if(record_)city_.push_back(b);
+        issue(b,write);world_=true;
     }
     template<class Texture,class Vertices>
     void overlay(const Texture& t,const Vertices& v,unsigned color,unsigned w,unsigned h){
         if(!(color>>24))return;
         if(vita2d_pool_free_space()<256){++dropped;return;}
-        depth(SCE_GXM_DEPTH_FUNC_ALWAYS,SCE_GXM_DEPTH_WRITE_DISABLED);
+        if(world_)compose();
+        screen();
         const float sx=544.f/h,dx=(960-sx*w)*.5f;
-        const float screen[16]={2.f/960,0,0,0,0,-2.f/544,0,0,0,0,1,0,-1,1,0,1};
-        std::memcpy(_vita2d_ortho_matrix,screen,sizeof screen);
         auto scale=[](unsigned c){return std::min(255u,2*(c&255));};
         if(!t.src){
-            const auto rgba=RGBA8(color>>16,color>>8,color,color>>24);
+            const uint32_t rgba=(color&0xff00ff00u)|((color&255u)<<16)|((color>>16)&255u);
             vita2d_draw_rectangle(dx+v[0].x*sx,v[0].y*sx,(v[2].x-v[0].x)*sx,(v[2].y-v[0].y)*sx,rgba);
             return;
         }
@@ -211,6 +246,7 @@ public:
     }
     void finish(bool display){
         if(!drawing_)return;
+        if(display)compose();
         vita2d_end_drawing();drawing_=false;
         if(display)vita2d_swap_buffers();
     }

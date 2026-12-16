@@ -48,16 +48,22 @@ extern "C" [[noreturn]] void tcnyc_guest_fault(uint32_t addr,size_t bytes){
     if(addr>=0xfd000000u&&addr<0xfe000000u)stop("nv2a_mmio_unimplemented",addr,static_cast<uint32_t>(bytes));
     stop("guest_memory_fault",addr,static_cast<uint32_t>(bytes));
 }
-uint8_t* x86_guest_span(uint8_t* base,uint32_t addr,size_t bytes) {
-    auto* t=reinterpret_cast<vita_guest::PageTable*>(base);
+// Keep MMIO dispatch, large range validation and faults out of the hot
+// leaf. The translated code calls this function for each scalar access.
+[[gnu::noinline]] static uint8_t* slow_span(vita_guest::PageTable* t,uint32_t addr,size_t bytes){
     if(t){
-        const auto off=addr&4095u;
-        if(t->pages&&bytes&&bytes<=4096-off){
-            if(auto* p=t->pages[addr>>12])return p+off;
-        }else if(auto* p=t->span(addr,bytes))return p;
+        if(auto* p=t->span(addr,bytes))return p;
         if(auto* p=t->pbus_span(addr,bytes))return p;
     }
     tcnyc_guest_fault(addr,bytes);
+}
+uint8_t* x86_guest_span(uint8_t* base,uint32_t addr,size_t bytes) {
+    auto* t=reinterpret_cast<vita_guest::PageTable*>(base);
+    const unsigned off=addr&4095u;
+    if(bytes-1u<4096u-off&&t&&t->pages){
+        if(auto* p=t->pages[addr>>12])return p+off;
+    }
+    return slow_span(t,addr,bytes);
 }
 namespace {void vertical_blank(X86Context&,uint8_t*,bool);}
 void x86_kernel(X86Context& ctx,uint8_t* base,uint32_t ordinal){
@@ -441,8 +447,8 @@ int main(int argc,char** argv){
 #ifdef TCNYC_USE_GXM
     const bool native=!enabled("ux0:data/TrueCrimeNYC/cpu.enable")&&presenter.native().start();
     sceKernelGetFreeMemorySize(&info);
-    std::fprintf(out,"[build=B33] renderer=%s free_cdram=%d free_user=%d\n",
-        native?"gxm_960x544":"cpu_fallback",info.size_cdram,info.size_user);
+    std::fprintf(out,"[build=B33] renderer=%s free_cdram=%d free_user=%d arena_capacity=%u\n",
+        native?"gxm_960x544":"cpu_fallback",info.size_cdram,info.size_user,presenter.native().capacity());
 #else
     if(enabled("ux0:data/TrueCrimeNYC/gxm-probe.enable"))tcnyc::vita::probe_gxm(out);
 #endif

@@ -101,7 +101,7 @@ struct BootTexture {
 class BootPresenter {
     BootScene scene_;
     bool pending_=false,reuse_=false;
-    bool blending_=false,depth_=true;
+    bool blending_=false;
     uint32_t blend_dst_=0;
     std::array<unsigned,16> targets_{};
     unsigned targets_used_=0;
@@ -109,7 +109,7 @@ class BootPresenter {
     // Bounds of the NV097 registers used by method(). Keep packets that
     // start outside a range but increment into it.
     static bool relevant(unsigned first,unsigned last){
-        return (first<=0x348&&last>=0x210)||(first<=0x1524&&last>=0x1518)||
+        return (first<=0x35c&&last>=0x210)||(first<=0x1524&&last>=0x1518)||
                (first<=0x1770&&last>=0x1720)||(first<=0x1810&&last>=0x17fc)||
                (first<=0x18cc&&last>=0x18c8)||(first<=0x194c&&last>=0x194c)||
                (first<=0x1b20&&last>=0x1b00)||(first<=0x1ea4&&last>=0x1ea4);
@@ -176,8 +176,8 @@ class BootPresenter {
         case 0x1720:case 0x172c:case 0x1730:case 0x176c:case 0x1770:case 0x1760:case 0x1ea4:scene_.state(m,val);break;
         case 0x1810:
             if(!reuse_&&target_==back_&&primitive_==6&&enabled_){
-                // Additive glows without depth testing are not opaque world meshes.
-                if(blending_&&!depth_&&blend_dst_==1){scene_.reset_strip();break;}
+                // Do not replace additive lighting with its black RGB background.
+                if(blending_&&blend_dst_==1){scene_.reset_strip();break;}
                 BootTexture tex;
                 if(tex.bind(pages,offset_,format_,size_,stride_,palette_)&&tex.world()){
                     scene_.arrays(pages,val,tex);pending_=true;
@@ -191,7 +191,7 @@ class BootPresenter {
                 targets_[targets_used_++]=val;
             break;
         case 0x304:blending_=val!=0;break;
-        case 0x30c:depth_=val!=0;break;
+        case 0x35c:scene_.depth_write=val!=0;break;
         case 0x348:blend_dst_=val;break;
         case 0x1b00:offset_=val;break;
         case 0x1b04:format_=val;break;
@@ -259,6 +259,9 @@ public:
     unsigned skinned()const{return reuse_?0:scene_.skinned;}
     unsigned triangles()const{return reuse_?0:scene_.triangles;}
     bool reuse_background(){
+#ifdef TCNYC_USE_GXM
+        if(native().active()&&!native().can_reuse())return false;
+#endif
         if(!scene_.triangles||age_>=7)return false;
         reuse_=true;
         return true;

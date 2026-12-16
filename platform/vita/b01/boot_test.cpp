@@ -80,6 +80,33 @@ int main(){
     }
     assert(!renderer.reuse_background());
     assert(renderer.decode(ram,4,4,0,p,0)&&renderer.pixels()[0]==0xff000000);
+    // P8 uses x-first Morton addressing, including non-square textures.
+    assert(BootTexture::morton(3,1,8,4)==7);
+    assert(BootTexture::morton(7,3,8,4)==31);
+    const uint32_t green=0xff00ff00;
+    memory[0x2000]=42;
+    std::memcpy(memory.data()+0x3000+42*4,&green,4);
+    assert(!tex.bind(ram,0x2000,0x02210b29,0,0,0));
+    assert(!tex.bind(ram,0x2000,0x02210b29,0,0,0xff00));
+    assert(tex.bind(ram,0x2000,0x02210b29,0,0,0x3000)&&tex.sample(0,0)==green);
+    // Two equal transforms with different weights. Neither contributes
+    // enough on its own to cover the upper-left sample.
+    float points[3][5]={{-1,1},{1,1},{-1,-1}};
+    std::memcpy(memory.data()+0x4000,points,sizeof points);
+    for(int j=0;j<3;++j){
+        const int16_t rows[4]={-96,-93,-96,-96};
+        auto* data=memory.data()+0x5000+12*j;
+        std::memcpy(data,rows,8);data[8]=128;data[9]=127;
+    }
+    const uint32_t actor[]={
+        0x41720,0x4000,0x8172c,0x5000,0x5008,0x41760,0x1432,0x8176c,0xc45,0xc44,
+        0x41ea4,0,0x600b80,one,0,0,0,0,one,0,0,0,0,one,0,one,0,0,0,0,one,0,0,0,0,one,0,
+        0x81b00,0x2000,0x02210b29,0x41b20,0x3000,0x417fc,6,0x41810,0x02000000};
+    assert(renderer.decode(ram,4,4,0,actor,std::size(actor)));
+    assert(renderer.skinned()==3&&renderer.pixels()[0]==green);
+    const uint32_t additive[]={0x40304,1,0x40348,1,0x417fc,6,0x41810,0x02000000};
+    assert(renderer.decode(ram,4,4,0,additive,std::size(additive)));
+    assert(renderer.skinned()==0&&renderer.pixels()[0]==0xff000000);
     assert(BootFiles::is_mission("D:/Data/Missions/INTRO.exm"));
     assert(BootFiles::is_mission("D:\\DATA\\MISSIONS\\B.EXM"));
     assert(!BootFiles::is_mission("ux0:data/TrueCrimeNYC/Data/Missions/gLObaL.EXM"));
