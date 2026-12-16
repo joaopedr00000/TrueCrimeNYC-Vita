@@ -9,11 +9,39 @@
 #include <new>
 #ifdef __vita__
 #include <psp2/io/stat.h>
+#include <psp2/display.h>
+#include <psp2/kernel/sysmem.h>
 #endif
 namespace {
 FILE* out=stderr;
 tcnyc::vita::BootThreads* threads=nullptr;
 struct Stop {int status;};
+#ifdef __vita__
+// Optional original-asset preview, not an engine frame. The asset is prepared
+// locally from the user's own Bink file and is not part of the public repo.
+void preview_original_legal(){
+    constexpr uint32_t w=960,h=544,bytes=w*h*4;
+    FILE* f=std::fopen("app0:legal-preview.rgba","rb");
+    if(!f){std::fprintf(out,"[build=B15] preview=absent\n");return;}
+    const SceUID uid=sceKernelAllocMemBlock("tcnyc_legal",SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,2*1024*1024,nullptr);
+    void* ptr=nullptr;
+    if(uid<0||sceKernelGetMemBlockBase(uid,&ptr)<0||!ptr){
+        if(uid>=0)sceKernelFreeMemBlock(uid);
+        std::fclose(f);std::fprintf(out,"[build=B15] preview=alloc_failed\n");return;
+    }
+    const size_t n=std::fread(ptr,1,bytes,f);
+    std::fclose(f);
+    if(n!=bytes){sceKernelFreeMemBlock(uid);std::fprintf(out,"[build=B15] preview=invalid_size\n");return;}
+    SceDisplayFrameBuf fb{};
+    fb.size=sizeof(fb);fb.base=ptr;fb.pitch=w;fb.pixelformat=SCE_DISPLAY_PIXELFORMAT_A8B8G8R8;fb.width=w;fb.height=h;
+    const int rc=sceDisplaySetFrameBuf(&fb,SCE_DISPLAY_SETBUF_NEXTFRAME);
+    if(rc<0){sceKernelFreeMemBlock(uid);std::fprintf(out,"[build=B15] preview=display_failed rc=%08x\n",unsigned(rc));return;}
+    std::fprintf(out,"[build=B15] preview=original_legal_asset display_rc=%d engine_frame=0\n",rc);std::fflush(out);
+    // Keep CDRAM allocated for process lifetime while scanout can reference it.
+    // The original entry runs after the preview, with no false GPU emulation.
+    for(unsigned i=0;i<120;++i){if(sceDisplayWaitVblankStart()<0)break;}
+}
+#endif
 [[noreturn]] void stop(const char* cause,uint32_t a,uint32_t detail){
     std::fprintf(out,"[bound=unknown] cause=%s guest=%08x detail=%u\n",cause,a,detail);
     std::fflush(out);throw Stop{2};
@@ -26,7 +54,7 @@ void x86_kernel(X86Context& ctx,uint8_t* base,uint32_t ordinal){
     uint32_t ret=0;
     auto* t=reinterpret_cast<vita_guest::PageTable*>(base);
     if(auto* p=t->span(ctx.esp,4))std::memcpy(&ret,p,4);
-    if(ordinal==301){std::fprintf(out,"[build=B14] dispatch ordinal=301 guest=%08x\n",ret);std::fflush(out);}
+    if(ordinal==301){std::fprintf(out,"[build=B15] dispatch ordinal=301 guest=%08x\n",ret);std::fflush(out);}
     if(threads && threads->dispatch(ctx,ordinal))return;
     stop("kernel_export_unimplemented",ret,ordinal);
 }
@@ -48,16 +76,19 @@ int main(int argc,char** argv){
 #ifdef __vita__
     (void)argc; (void)argv;
     sceIoMkdir("ux0:data/TrueCrimeNYC",0777);
-    out=std::fopen("ux0:data/TrueCrimeNYC/boot-b14.log","w");
+    out=std::fopen("ux0:data/TrueCrimeNYC/boot-b15.log","w");
     if(!out)return 1;
     const char* path="ux0:data/TrueCrimeNYC/default.xbe";
 #else
     if(argc!=2){std::fprintf(stderr,"usage: boot_guest /path/to/default.xbe\n");return 1;}
     const char* path=argv[1];
 #endif
-    std::fprintf(out,"[build=B14] native_entry revision=b14-volume-memory-v1\n");
+    std::fprintf(out,"[build=B15] native_entry revision=b15-native-display-links-v1\n");
     std::fflush(out);
     int status=1;
+#ifdef __vita__
+    preview_original_legal();
+#endif
     try{
         tcnyc::vita::BootImage image;std::string error;
         if(!image.load(path,error)){
