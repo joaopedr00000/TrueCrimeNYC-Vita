@@ -394,6 +394,18 @@ public:
             std::fprintf(log_,"[bound=unknown] file_%s bytes=%u done=%u status=%08x\n",ord==236?"write":"read",n,done,status);std::fflush(log_);
             ret(status,8);return true;
         }
+        if(ord==196){
+            // Synchronous device controls only; unsupported controls are
+            // rejected, not acknowledged as if they were executed.
+            const uint32_t iosb=a(4),code=a(5),len=a(9);
+            if(a(1)||a(2)||a(3))return false;
+            if(iosb)x86_guest_span(base_,iosb,8);
+            uint32_t done=0;
+            const auto status=files_.device_control(a(0),code,len?x86_guest_span(base_,a(8),len):nullptr,len,done);
+            if(iosb){write(iosb,status);write(iosb+4,done);}
+            std::fprintf(log_,"[bound=unknown] device_control code=%08x bytes=%u status=%08x\n",code,done,status);std::fflush(log_);
+            ret(status,10);return true;
+        }
         if(ord==198||ord==226){
             const uint32_t iosb=a(1);if(iosb)x86_guest_span(base_,iosb,8);
             uint32_t status=0xc00000bbu;
@@ -540,10 +552,11 @@ public:
             uint32_t v=0;
             switch(index){
                 case 7:v=1;break; // guest default English
+                case 0x0a:v=2;break; // virtual guest profile: Mature game rating
                 case 8:case 9:case 0x11:break; // standard video, stereo, automatic DST
                 case 0x12:case 0x104:v=1;break;
                 case 0x103:v=0x00400100;break;
-                default:return false; // do not invent unknown EEPROM contents
+                default:std::fprintf(log_,"[bound=unknown] guest_setting_unimplemented index=%x bytes=%u\n",index,len);std::fflush(log_);return false; // unknown EEPROM contents
             }
             if(result)write(result,4);
             if(len<4||!value){ret(0xc0000023u,5);return true;}
