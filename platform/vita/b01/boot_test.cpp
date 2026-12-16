@@ -26,6 +26,15 @@ void x86_icall(X86Context& ctx,uint8_t* base,uint32_t fn){
 }
 int main(){
     {
+        SkyStrip sky;
+        float m[16]{};m[11]=.1f;
+        for(unsigned i=0;i<544;++i)sky.add(0,1,1,0x123456);
+        assert(sky.valid(m)&&sky.vertices[0].color==0xff563412);
+        sky.add(0,1,1,0);
+        assert(!sky.valid(m));
+        sky.count=0;sky.add(0,0,1,0);assert(sky.count>544);
+    }
+    {
         MeshCache mesh;
         uint8_t stream[14*256]{};
         auto decode=[](const uint8_t* p){return MeshPoint{float(p[0]),0,0,0,0};};

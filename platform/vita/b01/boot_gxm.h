@@ -303,6 +303,24 @@ public:
         }
         world_=true;
     }
+    void sky(const SkyStrip& dome,const float* m){
+        if(!record_||!dome.valid(m))return;
+        submit();
+        static_assert(sizeof(SkyStrip::Vertex)==sizeof(vita2d_color_vertex));
+        if(sizeof dome.vertices>geometry-vb_||vita2d_pool_free_space()<256){++dropped;return;}
+        auto* v=reinterpret_cast<vita2d_color_vertex*>(arena_+vb_);
+        std::memcpy(v,dome.vertices,sizeof dome.vertices);
+        vb_+=sizeof dome.vertices;
+        for(unsigned i=0;i<4;++i){
+            _vita2d_ortho_matrix[4*i]=m[i]*projection_x;
+            _vita2d_ortho_matrix[4*i+1]=m[i+4];
+            _vita2d_ortho_matrix[4*i+2]=m[i+12]-m[i+8];
+            _vita2d_ortho_matrix[4*i+3]=m[i+12];
+        }
+        depth(SCE_GXM_DEPTH_FUNC_LESS_EQUAL,SCE_GXM_DEPTH_WRITE_DISABLED);
+        vita2d_draw_array(SCE_GXM_PRIMITIVE_TRIANGLE_STRIP,v,dome.count);
+        ++calls;++effects;
+    }
     void wash(unsigned c){
         submit();
         if(vita2d_pool_free_space()<256){++dropped;return;}

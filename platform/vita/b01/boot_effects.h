@@ -37,6 +37,24 @@ struct VitaViewport {
     }
 };
 
+// NTSC front-end dome. Packed colors here are RGB, unlike the ARGB UI.
+struct SkyStrip {
+    struct Vertex {float x,y,z;uint32_t color;};
+    Vertex vertices[544];
+    unsigned count=0;
+    float z=0;
+    void add(float x,float y,float w,uint32_t rgb){
+        const float length=x*x+y*y+z*z;
+        if(count>=544||!(length>.999f&&length<1.001f)||w!=1.f||(rgb>>24)){
+            count=545;return;
+        }
+        vertices[count++]={x,y,z,0xff000000u|((rgb&255)<<16)|(rgb&0xff00)|(rgb>>16)};
+    }
+    bool valid(const float* m)const{
+        return count==544&&std::abs(m[15])<.01f&&m[11]>0.f;
+    }
+};
+
 struct InlineFx {
     uint32_t format[16]{};
     void state(unsigned m,unsigned v){format[(m-0x1760)/4]=v&255;}

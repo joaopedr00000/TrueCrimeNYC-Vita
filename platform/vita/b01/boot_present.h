@@ -126,6 +126,7 @@ class BootPresenter {
     BootScene scene_;
     InlineFx fx_;
 #ifdef TCNYC_USE_GXM
+    SkyStrip dome_;
     bool scene_pass_=false;
 #endif
     bool pending_=false,reuse_=false;
@@ -238,13 +239,27 @@ class BootPresenter {
         case 0x1b10:stride_=val;break;
         case 0x1b20:palette_=val&0xffffffc0u;break;
         case 0x1b1c:size_=val;break;
-        case 0x17fc:scene_.reset_strip();primitive_=val;vertices_=0;texcoord_=false;break;
+        case 0x17fc:
+#ifdef TCNYC_USE_GXM
+            if(!val&&primitive_==6&&dome_.count&&native().active())
+                native().sky(dome_,scene_.transform());
+            dome_.count=0;
+#endif
+            scene_.reset_strip();primitive_=val;vertices_=0;texcoord_=false;break;
         case 0x194c:color_=val;break;
         case 0x18c8:u_=real(val);texcoord_=true;break;
         case 0x18cc:v_=real(val);break;
         case 0x1518:verts_[vertices_].x=real(val);break;
         case 0x151c:verts_[vertices_].y=real(val);break;
+#ifdef TCNYC_USE_GXM
+        case 0x1520:dome_.z=real(val);break;
+#endif
         case 0x1524:
+#ifdef TCNYC_USE_GXM
+            if(primitive_==6&&front_end&&!reuse_&&target_==back_&&!enabled_&&
+               blending_&&blend_src_==0x302&&blend_dst_==0x303&&!scene_.depth_write)
+                dome_.add(verts_[0].x,verts_[0].y,real(val),color_);
+#endif
             if(primitive_==8){
                 auto& v=verts_[vertices_];v.u=u_;v.v=v_;
                 if(++vertices_==4){quad(pages);vertices_=0;}
