@@ -5,8 +5,10 @@
 #include <algorithm>
 #include <cstring>
 #include <cstdio>
+#include <cstdlib>
 #ifdef __vita__
 #include <psp2/ctrl.h>
+#include <psp2/touch.h>
 #include <psp2/display.h>
 #include <psp2/kernel/sysmem.h>
 #endif
@@ -50,7 +52,7 @@ struct BootDevice {
         auto* ramp=x86_guest_span(base,device+0x1e04,768);
         for(unsigned i=0;i<768;++i)ramp[i]=uint8_t(i);
         if(result)X86_MEM32(result)=device;
-        std::fprintf(log,"[build=B36] hle_create_device buffers=%08x,%08x,%08x depth=%08x scratch=%08x size=%ux%u renderer=partial\n",
+        std::fprintf(log,"[build=B37] hle_create_device buffers=%08x,%08x,%08x depth=%08x scratch=%08x size=%ux%u renderer=partial\n",
                      color[0],color[1],color[2],depth,scratch,width,height);
         std::fflush(log);
         return 0;
@@ -69,14 +71,35 @@ class BootPad {
     bool opened=false;
     uint32_t packet=0;
     std::array<uint8_t,18> last{};
-    static int16_t axis(int v){
-        const int d=v-128;
-        return int16_t(d>=0?d*32767/127:d*256);
-    }
+    bool rear_=false;
+    int left_=0,top_=108,width_=1920,height_=864;
 public:
+    static int16_t axis(int v){
+        // Both 127 and 128 are neutral, including after Y inversion.
+        constexpr int dead=10;
+        const int d=v>=128?v-128:127-v;
+        if(d<=dead)return 0;
+        return int16_t((d-dead)*(v>=128?32767:-32768)/(127-dead));
+    }
+    void rear_contact(std::array<uint8_t,18>& s,int x,int y)const{
+        x-=left_;y-=top_;
+        if(x<0||x>=width_||y<0||y>=height_)return;
+        // Neutral seams prevent a resting finger pressing neighboring buttons.
+        if(std::abs(2*x-width_)<width_/12||std::abs(2*y-height_)<height_/12)return;
+        const bool right=x>=width_/2;
+        if(y<height_/2)s[right?6:7]=255; // Xbox Black / White
+        else s[0]|=right?0x80:0x40; // right / left thumb click
+    }
     void init(uint8_t* base){
 #ifdef __vita__
         sceCtrlSetSamplingMode(SCE_CTRL_MODE_ANALOG_WIDE);
+        rear_=sceTouchSetSamplingState(SCE_TOUCH_PORT_BACK,SCE_TOUCH_SAMPLING_STATE_START)>=0;
+        SceTouchPanelInfo info{};
+        if(rear_&&sceTouchGetPanelInfo(SCE_TOUCH_PORT_BACK,&info)>=0&&
+           info.maxAaX>info.minAaX&&info.maxAaY>info.minAaY){
+            left_=info.minAaX;top_=info.minAaY;
+            width_=info.maxAaX-left_+1;height_=info.maxAaY-top_+1;
+        }
 #endif
         X86_MEM32(type)=1;X86_MEM32(type+4)=1;X86_MEM32(type+8)=0;
     }
@@ -97,6 +120,12 @@ public:
         for(unsigned i=0;i<6;++i)if(b&digital[i])sample[0]|=uint8_t(1u<<i);
         const uint32_t analog[]={SCE_CTRL_CROSS,SCE_CTRL_CIRCLE,SCE_CTRL_SQUARE,SCE_CTRL_TRIANGLE,0,0,SCE_CTRL_LTRIGGER,SCE_CTRL_RTRIGGER};
         for(unsigned i=0;i<8;++i)sample[2+i]=(b&analog[i])?255:0;
+        if(rear_){
+            SceTouchData data{};
+            if(sceTouchPeek(SCE_TOUCH_PORT_BACK,&data,1)>0)
+                for(unsigned i=0;i<data.reportNum&&i<SCE_TOUCH_MAX_REPORT;++i)
+                    rear_contact(sample,data.report[i].x,data.report[i].y);
+        }
         const int16_t sticks[]={axis(pad.lx),axis(255-pad.ly),axis(pad.rx),axis(255-pad.ry)};
         std::memcpy(sample.data()+10,sticks,sizeof sticks);
 #endif

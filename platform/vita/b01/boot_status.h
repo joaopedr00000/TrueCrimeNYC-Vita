@@ -142,17 +142,17 @@ public:
             pixels_=static_cast<uint32_t*>(p);
         }
         for(unsigned i=0;i<960*544;++i)pixels_[i]=0xff17120e;
-        text(48,40,"TRUE CRIME NYC  |  B36",0xfff2f2f2,4);
+        text(48,40,"TRUE CRIME NYC  |  B37",0xfff2f2f2,4);
         text(48,110,blocked?"FALHA AO CARREGAR":"CARREGANDO DADOS DO JOGO",0xff70bdf0);
         text(48,180,reason,0xffeeeeee,2);
         char address_line[64];std::snprintf(address_line,sizeof address_line,"GUEST ADDRESS: %08X",address);
         if(blocked)text(48,225,address_line,0xffeeeeee);
-        text(48,320,"ux0:data/TrueCrimeNYC/boot-b36.log",0xffeeeeee,2);
+        text(48,320,"ux0:data/TrueCrimeNYC/boot-b37.log",0xffeeeeee,2);
         if(blocked)text(48,400,"X PARA SAIR / 30 SEGUNDOS",0xffeeeeee,2);
         SceDisplayFrameBuf fb{};fb.size=sizeof(fb);fb.base=pixels_;fb.pitch=960;
         fb.pixelformat=SCE_DISPLAY_PIXELFORMAT_A8B8G8R8;fb.width=960;fb.height=544;
         const int rc=sceDisplaySetFrameBuf(&fb,SCE_DISPLAY_SETBUF_NEXTFRAME);
-        std::fprintf(log,"[build=B36] status_screen rc=%d blocked=%u engine_frame=0\n",rc,unsigned(blocked));
+        std::fprintf(log,"[build=B37] status_screen rc=%d blocked=%u engine_frame=0\n",rc,unsigned(blocked));
         std::fflush(log);return rc>=0;
     }
     void hold(){

@@ -42,9 +42,9 @@ else()
     target_compile_definitions(tcnyc_entry_checkpoint PRIVATE TCNYC_USE_GXM=1)
     target_link_libraries(tcnyc_entry_checkpoint PRIVATE vita2d SceCommonDialog_stub SceSysmodule_stub)
   endif()
-  target_link_libraries(tcnyc_entry_checkpoint PRIVATE SceIofilemgr_stub SceKernelThreadMgr_stub SceAppMgr_stub SceDisplay_stub SceSysmem_stub SceGxm_stub ScePower_stub SceCtrl_stub m)
+  target_link_libraries(tcnyc_entry_checkpoint PRIVATE SceIofilemgr_stub SceKernelThreadMgr_stub SceAppMgr_stub SceDisplay_stub SceSysmem_stub SceGxm_stub ScePower_stub SceCtrl_stub SceTouch_stub m)
   vita_create_self(entry-checkpoint.self tcnyc_entry_checkpoint)
   # Generated from the user's local XBE. Keep this build outside the checkout.
-  vita_create_vpk(TCNYC-B36.vpk TCNYC0030 entry-checkpoint.self
-    VERSION 00.36 NAME "True Crime - New York City")
+  vita_create_vpk(TCNYC-B37.vpk TCNYC0030 entry-checkpoint.self
+    VERSION 00.37 NAME "True Crime - New York City")
 endif()

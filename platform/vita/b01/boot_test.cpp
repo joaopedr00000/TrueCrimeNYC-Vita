@@ -23,6 +23,22 @@ void x86_icall(X86Context& ctx,uint8_t* base,uint32_t fn){
     ++calls;ctx.eax=0;
 }
 int main(){
+    assert(BootPad::axis(0)==-32768&&BootPad::axis(255)==32767);
+    for(int i=117;i<=138;++i)assert(BootPad::axis(i)==0);
+    BootPad controller;
+    std::array<uint8_t,18> input{};
+    controller.rear_contact(input,960,220);
+    controller.rear_contact(input,400,540);
+    controller.rear_contact(input,300,0);
+    assert(!input[0]&&!input[6]&&!input[7]);
+    input[0]=0x10;
+    controller.rear_contact(input,300,220);
+    assert(input[7]==255&&!input[6]);
+    controller.rear_contact(input,1500,220);
+    controller.rear_contact(input,300,850);
+    assert(input[6]==255&&input[0]==0x50);
+    controller.rear_contact(input,1500,850);
+    assert(input[0]==0xd0);
     std::vector<uint8_t*> pages(vita_guest::PageTable::page_count);
     vita_guest::PageTable ram{pages.data()};
     auto* base=reinterpret_cast<uint8_t*>(&ram);
@@ -155,5 +171,5 @@ int main(){
     files.release_cache();
     assert(!files.cached_bytes());
     assert(files.close(h));std::remove(path.c_str());rmdir(temp);
-    std::puts("B36 scene cache, streaming, object lifetime, APC queue, texture, split batch and SHA tests passed");
+    std::puts("B37 scene cache, streaming, object lifetime, APC queue, texture, split batch and SHA tests passed");
 }
