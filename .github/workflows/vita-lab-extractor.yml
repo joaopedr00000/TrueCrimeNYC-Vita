@@ -1,0 +1,31 @@
+name: Acquire RAR extractor for private Vita lab
+on:
+  push:
+    branches: ['vita/b01-memory-probe']
+    paths: ['.github/workflows/vita-lab-extractor.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  extractor:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fetch official portable 7-Zip Linux x64
+        run: |
+          curl -fLsS --retry 2 https://api.github.com/repos/ip7z/7zip/releases/latest -o /tmp/7zip-release.json
+          python3 - <<'PY'
+          import json
+          r=json.load(open('/tmp/7zip-release.json'))
+          assets=[a for a in r['assets'] if a['name'].endswith('linux-x64.tar.xz')]
+          if not assets: raise SystemExit('No official Linux x64 release')
+          open('/tmp/7zip-url','w').write(assets[0]['browser_download_url'])
+          PY
+          curl -fLsS --retry 2 "$(cat /tmp/7zip-url)" -o /tmp/7zip.tar.xz
+          mkdir /tmp/extractor
+          tar -xJf /tmp/7zip.tar.xz -C /tmp/extractor
+          /tmp/extractor/7zz i
+      - uses: actions/upload-artifact@v4
+        with:
+          name: official-7zip-linux
+          path: /tmp/7zip.tar.xz
+          retention-days: 1
