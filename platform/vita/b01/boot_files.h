@@ -59,7 +59,7 @@ public:
             auto* f=file(root_handle);if(!f||!f->dir)return 0xc0000008u;
             current=f->path;rest=name;
         }else{
-            if(up.rfind("/??/",0)==0){name.erase(0,4);up.erase(0,4);}
+            if(up.rfind("/?" "?/",0)==0){name.erase(0,4);up.erase(0,4);}
             if(up.rfind("D:",0)==0){current=root_;rest=name.substr(2);}
             else if(up=="/DEVICE/CDROM0"||up.rfind("/DEVICE/CDROM0/",0)==0){current=root_;rest=name.substr(14);}
             else{
