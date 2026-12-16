@@ -199,6 +199,19 @@ int main(){
     const uint32_t invalid_uv[]={0,0,0x7fc00000,0};
     world.constants(invalid_uv,4);
     assert(world.uv_scale()==1);
+    {
+        BootPresenter hud;
+        std::vector<uint32_t> packet={0x1001760};
+        for(unsigned i=0;i<16;++i)packet.push_back(i==0?0x42:i==3?0x40:2);
+        for(uint32_t v:{0x4135cu,0u,0x417fcu,8u,0x40501818u})packet.push_back(v);
+        for(unsigned i=0;i<4;++i){
+            const float xyzw[]={i<2?0.f:2.f,i==1||i==2?2.f:0.f,0.f,1.f};
+            uint32_t bits[4];std::memcpy(bits,xyzw,sizeof bits);
+            packet.insert(packet.end(),bits,bits+4);packet.push_back(0xff123456);
+        }
+        assert(hud.decode(ram,2,2,0,packet.data(),packet.size()));
+        assert(hud.inline_quads==1&&hud.pixels()[3]==0xff123456);
+    }
     BootPresenter renderer;
     const uint32_t p[]={0x417fc,8,0x4194c,0xff123456,
         0x101518,0,0,0,0,0x101518,0,0x40000000,0,0,

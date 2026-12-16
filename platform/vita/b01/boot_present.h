@@ -229,7 +229,9 @@ class BootPresenter {
                 const auto* q=p+i+j*stride;
                 verts_[j]={real(q[0]),real(q[1]),enabled_?real(q[4]):0.f,enabled_?real(q[5]):0.f};
             }
+            const auto before=quads;
             quad(pages);
+            inline_quads+=quads-before;
         }
         verts_=saved;color_=saved_color;texcoord_=saved_uv;
         return true;
@@ -339,11 +341,13 @@ class BootPresenter {
 #endif
 #endif
 public:
-    uint32_t quads=0,textured=0,skipped=0;
+    uint32_t quads=0,textured=0,skipped=0,inline_quads=0;
     static uint32_t abgr(uint32_t c){return 0xff000000u|((c&255)<<16)|(c&0xff00)|((c>>16)&255);}
 #ifdef TCNYC_USE_GXM
     NativeScene& native(){return scene_.native;}
     bool front_end=true;
+    unsigned skin_batches()const{return scene_.skin_batches;}
+    unsigned parallel_skin_vertices()const{return scene_.skin_vertices;}
 #endif
     unsigned skinned()const{return reuse_?0:scene_.skinned;}
     unsigned triangles()const{return reuse_?0:scene_.triangles;}
@@ -375,7 +379,7 @@ public:
             if(!reuse_)scene_.begin();
             pending_=false;
             width_=width;height_=height;target_=back_=back;
-            quads=textured=skipped=vertices_=primitive_=0;
+            quads=textured=skipped=inline_quads=vertices_=primitive_=0;
             targets_used_=0;
 #ifdef TCNYC_USE_GXM
             if(native().active())native().begin(reuse_,front_end);

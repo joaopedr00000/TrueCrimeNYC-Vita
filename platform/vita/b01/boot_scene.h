@@ -185,7 +185,7 @@ public:
             const Point* cached=animated?nullptr:native.mesh.get(p,n,uv_scale(),
                 [this](const uint8_t* src){return unpack(src,nullptr);});
             if(animated&&n>=128){
-                native.pool.split(n*512u,n,[&](unsigned first,unsigned last){
+                native.pool.split(n*1024u,n,[&](unsigned first,unsigned last){
                     for(unsigned j=first;j<last;++j)skin_points[j]=unpack(p+j*stride,skin+12*j);
                 });
                 cached=skin_points.data();++skin_batches;skin_vertices+=n;
