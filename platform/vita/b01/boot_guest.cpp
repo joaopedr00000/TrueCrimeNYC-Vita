@@ -26,7 +26,7 @@ void x86_kernel(X86Context& ctx,uint8_t* base,uint32_t ordinal){
     uint32_t ret=0;
     auto* t=reinterpret_cast<vita_guest::PageTable*>(base);
     if(auto* p=t->span(ctx.esp,4))std::memcpy(&ret,p,4);
-    if(ordinal==301){std::fprintf(out,"[build=B10] dispatch ordinal=301 guest=%08x\n",ret);std::fflush(out);}
+    if(ordinal==301){std::fprintf(out,"[build=B12] dispatch ordinal=301 guest=%08x\n",ret);std::fflush(out);}
     if(threads && threads->dispatch(ctx,ordinal))return;
     stop("kernel_export_unimplemented",ret,ordinal);
 }
@@ -48,14 +48,14 @@ int main(int argc,char** argv){
 #ifdef __vita__
     (void)argc; (void)argv;
     sceIoMkdir("ux0:data/TrueCrimeNYC",0777);
-    out=std::fopen("ux0:data/TrueCrimeNYC/boot-b10.log","w");
+    out=std::fopen("ux0:data/TrueCrimeNYC/boot-b12.log","w");
     if(!out)return 1;
     const char* path="ux0:data/TrueCrimeNYC/default.xbe";
 #else
     if(argc!=2){std::fprintf(stderr,"usage: boot_guest /path/to/default.xbe\n");return 1;}
     const char* path=argv[1];
 #endif
-    std::fprintf(out,"[build=B10] native_entry revision=b10-status-301-log-v2\n");
+    std::fprintf(out,"[build=B12] native_entry revision=b12-status-301-log-v2\n");
     std::fflush(out);
     int status=1;
     try{
