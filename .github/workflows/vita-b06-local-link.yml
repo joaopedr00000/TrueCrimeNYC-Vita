@@ -1,4 +1,4 @@
-name: B06 local Vita link kit (no game data)
+name: B07 local Vita bridge (no game data)
 on:
   push:
     branches: ['vita/b01-memory-probe']
@@ -11,33 +11,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Build bridge and stage public SDK link dependencies
+      - name: Build native bridge for private local linking
         run: |
           mkdir -p /tmp/nyc-link-kit
           docker run --rm -v "$PWD:/workspace" -v /tmp/nyc-link-kit:/output -w /workspace vitasdk/vitasdk:2026.08 bash -ec '
             set -x
             arm-vita-eabi-g++ -std=c++17 -O1 -Wall -Wextra -Werror -DTCNYC_VITA_SEGMENTED -Isdk/runtime -c platform/vita/b01/boot_guest.cpp -o /output/boot_guest_arm.o
-            mkdir -p /output/vitasdk/bin
-            for tool in arm-vita-eabi-g++ arm-vita-eabi-gcc arm-vita-eabi-ld arm-vita-eabi-as vita-elf-create vita-make-fself vita-mksfoex vita-pack-vpk; do
-              cp -L "$VITASDK/bin/$tool" /output/vitasdk/bin/
-            done
-            mkdir -p /output/vitasdk/arm-vita-eabi /output/vitasdk/lib/gcc/arm-vita-eabi
-            cp -a "$VITASDK/arm-vita-eabi/lib" "$VITASDK/arm-vita-eabi/bin" /output/vitasdk/arm-vita-eabi/
-            gccdir="$(dirname "$(arm-vita-eabi-g++ -print-file-name=libgcc.a)")"
-            cp -a "$gccdir" /output/vitasdk/lib/gcc/arm-vita-eabi/
-            if [ -d "$VITASDK/libexec/gcc/arm-vita-eabi" ]; then
-              mkdir -p /output/vitasdk/libexec/gcc
-              cp -a "$VITASDK/libexec/gcc/arm-vita-eabi" /output/vitasdk/libexec/gcc/
-              find /output/vitasdk/libexec -type f \( -name cc1 -o -name cc1plus -o -name lto1 \) -delete
-            fi
-            arm-vita-eabi-g++ -print-search-dirs
-            ldd "$VITASDK/bin/vita-elf-create"
-            ldd "$VITASDK/bin/arm-vita-eabi-g++"
-            du -sh /output/vitasdk
-            tar -C /output -czf /output/nyc-vita-link-kit.tar.gz vitasdk boot_guest_arm.o
           '
       - uses: actions/upload-artifact@v4
         with:
-          name: nyc-vita-link-kit
-          path: /tmp/nyc-link-kit/nyc-vita-link-kit.tar.gz
+          name: nyc-vita-bridge
+          path: /tmp/nyc-link-kit/boot_guest_arm.o
           retention-days: 3
