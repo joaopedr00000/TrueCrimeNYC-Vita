@@ -338,6 +338,27 @@ public:
             std::fprintf(log_,"[bound=unknown] symbolic_link ordinal=%u name=%s target=%s status=%08x\n",ord,name.c_str(),target.c_str(),st);std::fflush(log_);
             ret(st,ord==67?2:1);return true;
         }
+        if(ord==279){
+            const auto first=a(0),second=a(1);const bool fold=(a(2)&0xffu)!=0;
+            const auto* s1=x86_guest_span(base_,first,8);const auto* s2=x86_guest_span(base_,second,8);
+            uint16_t n1=0,n2=0,m1=0,m2=0;
+            std::memcpy(&n1,s1,2);std::memcpy(&n2,s2,2);
+            std::memcpy(&m1,s1+2,2);std::memcpy(&m2,s2+2,2);
+            if(n1>m1||n2>m2)return false;
+            bool equal=n1==n2;
+            const uint32_t p1=read(first+4),p2=read(second+4);
+            auto up=[fold](uint8_t b){return fold&&b>='a'&&b<='z'?uint8_t(b-32):b;};
+            if(equal)for(uint32_t i=0;i<n1;++i){
+                if(up(*x86_guest_span(base_,p1+i,1))!=up(*x86_guest_span(base_,p2+i,1))){equal=false;break;}
+            }
+            ret(equal?1:0,3);return true;
+        }
+        if(ord==269){
+            const uint32_t src=a(0),len=a(1)&~3u,pattern=a(2);uint32_t n=0;
+            if(uint64_t(src)+len>0x100000000ull)return false;
+            while(n<len&&read(src+n)==pattern)n+=4;
+            ret(n,3);return true;
+        }
         if(ord==289){
             const uint32_t dst=a(0),src=a(1);uint16_t n=0,cap=0;
             if(src){
