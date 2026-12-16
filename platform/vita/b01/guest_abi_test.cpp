@@ -37,5 +37,11 @@ int main(){
     C(!m.pbus_span(0xfd001800u,4)); C(!m.pbus_span(0xfd001808u,4));
     C(!m.pbus_span(0xfd001804u,2)); C(!m.pbus_span(0xfd001805u,4));
     C(!m.pbus_span(0xfd001804u,8));
-    std::printf("B22 generated-memory ABI: %u checks passed\n",checks);
+    X86_MEM32(0xfd600140u)=0;
+    X86_MEM32(0xfd009140u)=0;
+    C(X86_MEM32(0xfd600140u)==0u && X86_MEM32(0xfd009140u)==0u);
+    C(m.crtc_accesses==2u && m.timer_accesses==2u);
+    C(!m.span(0xfd600140u,4)); C(!m.pbus_span(0xfd600100u,4));
+    C(!m.pbus_span(0xfd009100u,4)); C(!m.pbus_span(0xfd009140u,1));
+    std::printf("B23 generated-memory ABI: %u checks passed\n",checks);
 }

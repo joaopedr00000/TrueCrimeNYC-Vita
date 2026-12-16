@@ -11,16 +11,22 @@ struct PageTable {
     static constexpr uint32_t page_size=4096;
     static constexpr uint32_t page_count=1u<<20;
     uint8_t** pages;
-    // B22: opt-in software shadow for NV2A PBUS PCI command/status.
-    // Only the observed aligned dword is supported. This is not a GPU,
-    // not a hardware mapping and not a complete PCI config implementation.
+    // B23: narrow software shadows for observed NV2A boot registers.
+    // PCI command/status plus PCRTC and PTIMER interrupt enables.
+    // No interrupts are delivered, no rendering or hardware mapping.
     bool pbus_enabled=false;
     uint32_t pbus_command_status=0;
     uint32_t pbus_accesses=0;
+    uint32_t crtc_interrupt_enable=0,timer_interrupt_enable=0;
+    uint32_t crtc_accesses=0,timer_accesses=0;
     uint8_t* pbus_span(uint32_t addr,size_t bytes) noexcept {
-        if(!pbus_enabled || addr!=0xfd001804u || bytes!=4)return nullptr;
-        ++pbus_accesses;
-        return reinterpret_cast<uint8_t*>(&pbus_command_status);
+        if(!pbus_enabled || bytes!=4)return nullptr;
+        switch(addr){
+            case 0xfd001804u: ++pbus_accesses;return reinterpret_cast<uint8_t*>(&pbus_command_status);
+            case 0xfd600140u: ++crtc_accesses;return reinterpret_cast<uint8_t*>(&crtc_interrupt_enable);
+            case 0xfd009140u: ++timer_accesses;return reinterpret_cast<uint8_t*>(&timer_interrupt_enable);
+            default:return nullptr;
+        }
     }
     bool map(uint32_t guest,uint8_t* host,uint32_t bytes) noexcept {
         if(!pages || !host || !bytes || (guest&4095u) || (bytes&4095u) ||
