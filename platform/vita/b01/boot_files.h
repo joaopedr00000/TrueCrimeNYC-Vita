@@ -8,6 +8,8 @@
 #include <string>
 #include <cstdint>
 #include <cerrno>
+#include <memory>
+#include <new>
 #ifdef __vita__
 #include <psp2/io/stat.h>
 #include <psp2/appmgr.h>
@@ -25,6 +27,38 @@ class BootFiles {
     // Isolate guest destinations from the memory card driver. A large read
     // can start at a non-sector-aligned address inside the audio arena.
     alignas(16) std::array<uint8_t,65536> transfer_{};
+    // Exact immutable reads only. Never cache writes, saves or cache partitions.
+    struct Block {
+        std::unique_ptr<uint8_t[]> bytes;
+        std::string path;
+        uint64_t offset=0;
+        uint32_t used=0,stamp=0;
+    };
+    static constexpr uint32_t block_size=65536;
+    std::array<Block,192> blocks_{};
+    uint32_t clock_=0,hits_=0,misses_=0,capacity_=192,allocated_=0;
+    Block* locate(const File& f,uint64_t offset,uint32_t n){
+        if(!capacity_||f.partition||f.raw_cache||f.writable||!n||n>block_size||offset>=f.size)return nullptr;
+        Block* oldest=&blocks_[0];
+        for(unsigned i=0;i<allocated_;++i){
+            auto& b=blocks_[i];
+            if(b.offset==offset&&b.path==f.path&&b.used>=std::min<uint64_t>(n,f.size-offset)){
+                ++hits_;b.stamp=++clock_;return &b;
+            }
+            if(b.stamp<oldest->stamp)oldest=&b;
+        }
+        ++misses_;
+        if(allocated_<capacity_){
+            auto& b=blocks_[allocated_];
+            b.bytes.reset(new(std::nothrow) uint8_t[block_size]);
+            if(b.bytes){++allocated_;oldest=&b;}
+            else capacity_=allocated_;
+        }
+        if(!allocated_)return nullptr;
+        oldest->used=0;oldest->stamp=++clock_;oldest->offset=offset;
+        try{oldest->path=f.path;}catch(const std::bad_alloc&){return nullptr;}
+        return oldest;
+    }
     struct Link {std::string name,target;};
     std::array<Link,32> links_{};
     std::array<std::string,32> link_handles_{};
@@ -124,6 +158,13 @@ class BootFiles {
     }
     File* file(uint32_t h){if(h<handle_base||(h-handle_base)%4)return nullptr;const auto i=(h-handle_base)/4;return i<files_.size()&&files_[i].used?&files_[i]:nullptr;}
 public:
+    void release_cache(){
+        for(auto& b:blocks_)b=Block{};
+        allocated_=capacity_=0;
+    }
+    uint32_t cached_bytes()const{return allocated_*block_size;}
+    uint32_t hits()const{return hits_;}
+    uint32_t misses()const{return misses_;}
     static bool is_mission(const std::string& resolved){
         const auto path=upper(normalize(resolved));
         const auto pos=path.rfind("/MISSIONS/");
@@ -417,6 +458,12 @@ auto* f=file(h);if(!f)return false;if(f->fp)std::fclose(f->fp);*f=File{};return 
         if(!explicit_offset||offset==UINT64_MAX-1)offset=f->pos;
         if(f->raw_cache&&(offset>4096||bytes>4096-offset))return 0xc000000du;
         if(offset>0x7fffffffull)return 0xc000000du; // bounded stdio seek on ARM
+        auto* cache=locate(*f,offset,bytes);
+        if(cache&&cache->used){
+            done=std::min(bytes,cache->used);
+            std::memcpy(dst,cache->bytes.get(),done);
+            f->pos=offset+done;return 0;
+        }
         if(std::fseek(f->fp,static_cast<long>(offset),SEEK_SET))return 0xc0000185u;
         std::clearerr(f->fp);
         // Preserve the original short-read and EOF semantics for XAPI.
@@ -429,6 +476,9 @@ auto* f=file(h);if(!f)return false;if(f->fp)std::fclose(f->fp);*f=File{};return 
         }
         f->pos=offset+done;
         if(std::ferror(f->fp))return 0xc0000185u;
+        if(cache&&done){
+            std::memcpy(cache->bytes.get(),dst,done);cache->used=done;
+        }
         return bytes&&!done?0xc0000011u:0;
     }
     uint32_t info(uint32_t h,uint32_t cls,uint8_t* out,uint32_t len,uint32_t& done){

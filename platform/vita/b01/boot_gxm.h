@@ -2,6 +2,7 @@
 #pragma once
 #ifdef TCNYC_USE_GXM
 #include <vita2d.h>
+#include "boot_skyline.h"
 #include <algorithm>
 #include <array>
 #include <cstring>
@@ -34,6 +35,7 @@ class NativeScene {
         SceGxmTexture image;
     };
     vita2d_texture* city_=nullptr;
+    vita2d_texture* plate_=nullptr;
     bool cached_=false,world_=false;
     bool drawing_=false,record_=false;
     static unsigned spread(unsigned x){
@@ -97,17 +99,21 @@ class NativeScene {
             sceGxmTextureSetUAddrMode(&dst,SCE_GXM_TEXTURE_ADDR_REPEAT);
             sceGxmTextureSetVAddrMode(&dst,SCE_GXM_TEXTURE_ADDR_REPEAT);
         }else{
-            if(bytes>ui-linear_)return false;
+            // Use a regular aligned texture. Strided textures cannot set
+            // independent minification filtering on GXM. Expand font alpha
+            // explicitly so the A4R4G4B4 and A8 paths agree with the host.
+            const unsigned stride=(t.w+7)&~7u,size=stride*t.h*4;
+            if(size>ui-linear_)return false;
             auto* data=arena_+geometry+linear_;
-            linear_+=(bytes+63)&~63u;
-            std::memcpy(data,t.src,bytes);
-            if(t.fmt==0x1e){
-                auto* words=reinterpret_cast<uint32_t*>(data);
-                for(unsigned k=0;k<bytes/4;++k)words[k]|=0xff000000u;
+            linear_+=(size+63)&~63u;
+            for(unsigned y=0;y<t.h;++y){
+                auto* row=reinterpret_cast<uint32_t*>(data)+stride*y;
+                const auto* src=t.src+y*t.pitch;
+                if(t.fmt==0x12)std::memcpy(row,src,t.w*4);
+                else for(unsigned x=0;x<t.w;++x)row[x]=t.sample(float(x),float(y));
+                std::fill(row+t.w,row+stride,row[t.w-1]);
             }
-            auto fmt=t.fmt==0x1d?SCE_GXM_TEXTURE_FORMAT_A4R4G4B4:
-                t.fmt==0x1f?SCE_GXM_TEXTURE_FORMAT_U8_R111:SCE_GXM_TEXTURE_FORMAT_A8R8G8B8;
-            if(sceGxmTextureInitLinearStrided(&dst,data,fmt,t.w,t.h,t.pitch)<0)return false;
+            if(sceGxmTextureInitLinear(&dst,data,SCE_GXM_TEXTURE_FORMAT_A8R8G8B8,t.w,t.h,1)<0)return false;
             sceGxmTextureSetUAddrMode(&dst,SCE_GXM_TEXTURE_ADDR_CLAMP);
             sceGxmTextureSetVAddrMode(&dst,SCE_GXM_TEXTURE_ADDR_CLAMP);
         }
@@ -154,7 +160,8 @@ public:
     unsigned capacity()const{return active()?geometry+ui+textures:0;}
     unsigned used()const{return vb_+linear_+resident_;}
     bool active()const{return ctx_!=nullptr;}
-    bool start(){
+    bool stable()const{return plate_!=nullptr;}
+    bool start(bool animated){
         // Leave room for libvita2d color/depth surfaces, status screen
         // and system allocations. Retry smaller arenas if CDRAM is fragmented.
         SceKernelFreeMemorySizeInfo info{};info.size=sizeof info;
@@ -173,7 +180,11 @@ public:
             sceKernelFreeMemBlock(block);return false;
         }
         arena_=static_cast<uint8_t*>(p);ctx_=vita2d_get_context();
-        city_=vita2d_create_empty_texture_rendertarget(960,544,SCE_GXM_TEXTURE_FORMAT_A8B8G8R8);
+        if(!animated){
+            plate_=vita2d_create_empty_texture_format(960,544,SCE_GXM_TEXTURE_FORMAT_A8R8G8B8);
+            if(plate_)MenuSkyline::paint(static_cast<uint32_t*>(vita2d_texture_get_datap(plate_)));
+        }
+        if(!plate_)city_=vita2d_create_empty_texture_rendertarget(960,544,SCE_GXM_TEXTURE_FORMAT_A8B8G8R8);
         vita2d_set_vblank_wait(0);vita2d_set_clear_color(0xff000000);
         return true;
     }
@@ -196,7 +207,9 @@ public:
         drawing_=true;
         depth(SCE_GXM_DEPTH_FUNC_ALWAYS,SCE_GXM_DEPTH_WRITE_ENABLED);
         vita2d_clear_screen();
-        if(reuse&&cached_)background();
+        if(record&&plate_){
+            screen();vita2d_draw_texture(plate_,0,0);++calls;
+        }else if(reuse&&cached_)background();
     }
     template<class Texture,class PointAt>
     void strip(const Texture& t,const float* m,unsigned n,PointAt point,bool write){
@@ -226,6 +239,7 @@ public:
         if(world_)compose();
         screen();
         const float sx=544.f/h,dx=(960-sx*w)*.5f;
+        auto snap=[](float x){return float(int(x+(x<0?-.5f:.5f)));};
         auto scale=[](unsigned c){return std::min(255u,2*(c&255));};
         if(!t.src){
             const uint32_t rgba=(color&0xff00ff00u)|((color&255u)<<16)|((color>>16)&255u);
@@ -238,7 +252,7 @@ public:
         if(!quad){++dropped;return;}
         for(unsigned i=0;i<4;++i){
             const auto& a=v[i<2?i:5-i];
-            quad[i]={dx+a.x*sx,a.y*sx,0,t.world()?a.u:a.u/t.w,t.world()?a.v:a.v/t.h};
+            quad[i]={snap(dx+a.x*sx),snap(a.y*sx),0,t.world()?a.u:a.u/t.w,t.world()?a.v:a.v/t.h};
         }
         const uint32_t tint=scale(color>>16)|(scale(color>>8)<<8)|(scale(color)<<16)|(scale(color>>24)<<24);
         vita2d_draw_array_textured(&image,SCE_GXM_PRIMITIVE_TRIANGLE_STRIP,quad,4,tint);

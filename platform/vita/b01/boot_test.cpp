@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Synthetic test. Requires no guest executable or external data.
 #include "boot_dispatch.h"
+#include "boot_skyline.h"
 #include "boot_files.h"
 #include <unistd.h>
 #include "boot_present.h"
@@ -130,6 +131,17 @@ int main(){
     assert(!files.read(h,output.data()+1,1986560,true,36864,done));
     assert(done==1986332&&output[0]==0xee&&output[done+1]==0xee);
     assert(!std::memcmp(output.data()+1,expected.data()+36864,done));
+    assert(!files.read(h,output.data(),32768,true,2048,done)&&done==32768);
+    assert(files.cached_bytes()==65536&&files.hits()==0&&files.misses()==1);
+    assert(!files.read(h,output.data(),2048,true,2048,done)&&done==2048);
+    assert(files.hits()==1&&!std::memcmp(output.data(),expected.data()+2048,done));
+    assert(!files.read(h,output.data(),4096,false,0,done)&&done==4096);
+    assert(!std::memcmp(output.data(),expected.data()+4096,done));
+    files.release_cache();
+    assert(!files.cached_bytes());
+    std::vector<uint32_t> plate(960*544+2,0);
+    MenuSkyline::paint(plate.data()+1);
+    assert(!plate.front()&&!plate.back()&&plate[1]!=plate[960*380]);
     assert(files.close(h));std::remove(path.c_str());rmdir(temp);
-    std::puts("B33 scene cache, streaming, object lifetime, APC queue, texture, split batch and SHA tests passed");
+    std::puts("B34 scene cache, streaming, object lifetime, APC queue, texture, split batch and SHA tests passed");
 }

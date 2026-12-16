@@ -24,10 +24,10 @@ e objetos abertos. Um workflow verde não comprova FPS no aparelho.
 
 - [x] Localizar falhas de cor nos menus e geometria incompleta da cidade.
 - [x] Criar fundo independente de 960 × 544 em `boot_skyline.h`.
-- [ ] Separar fundo e controles. Manter cenas 3D nas missões e oferecer o
+- [x] Separar fundo e controles. Manter cenas 3D nas missões e oferecer o
   fundo animado experimental em `city-menu.enable`.
-- [ ] Corrigir formato, transparência e filtragem de letras e ícones.
-- [ ] Aproveitar a RAM livre para leituras repetidas do disco com limite,
+- [x] Corrigir formato, transparência e filtragem de letras e ícones.
+- [x] Aproveitar a RAM livre para leituras repetidas do disco com limite,
   estatísticas e descarte sob pressão. Excluir saves e partições mutáveis.
 - [ ] Verificar título, Start, seleção, placa, cancelamento, transição
   para INTRO.exm, personagem e HUD. Conferir o VPK e os dois workflows.
@@ -81,3 +81,15 @@ e objetos abertos. Um workflow verde não comprova FPS no aparelho.
 - Publicar apenas fontes e documentação com
   `git push origin HEAD:refs/heads/vita/b01-memory-probe HEAD:refs/heads/main`.
   Confirmar os dois hashes com `git ls-remote --heads origin`.
+
+### Continuação da B34
+
+A B34 mantém o título e o ID da B33. O arquivo `city-menu.enable` ao
+lado do XBE seleciona o cenário animado experimental. Sem esse arquivo,
+o caminho GXM usa uma ilustração estável e os controles originais.
+Ao carregar a missão, o desenho 3D normal retorna. A interface usa
+texturas alinhadas com canais expandidos e posições arredondadas.
+O cache de disco reserva até 192 blocos de 64 KiB sob demanda. Verificar
+`ram_cache_bytes`, `hits` e `misses` no log `boot-b34.log` antes de alterar
+esse limite. Se houver poucas reutilizações, avaliar um índice por arquivo
+e leituras antecipadas, medindo também o custo em RAM.
