@@ -324,6 +324,29 @@ public:
             std::fprintf(log_,"[bound=unknown] native_thread_created ordinal=%u id=%x stack=%u tls=%u suspended=%d\n",ord,id(w->index),stack,tls,int(suspended));std::fflush(log_);
             ret(0,ord==255?10:5);return true;
         }
+        if(ord==203||ord==215){
+            if(ord==203){
+                const auto attrs=a(1);x86_guest_span(base_,attrs,12);
+                if(read(attrs)){ret(0xc0000008u,2);return true;}
+                const uint32_t str=read(attrs+4);auto* p=x86_guest_span(base_,str,8);
+                uint16_t n=0,m=0;std::memcpy(&n,p,2);std::memcpy(&m,p+2,2);
+                if(n>m||n>1024)return false;
+                std::string name;if(n)name.assign(reinterpret_cast<const char*>(x86_guest_span(base_,read(str+4),n)),n);
+                uint32_t h=0;const auto status=files_.open_link(name,h);
+                if(!status)write(a(0),h);
+                std::fprintf(log_,"[bound=unknown] open_link name=%s status=%08x\n",name.c_str(),status);std::fflush(log_);
+                ret(status,2);return true;
+            }
+            const auto* target=files_.link_target(a(0));
+            if(!target){ret(0xc0000008u,3);return true;}
+            const auto str=a(1);auto* p=x86_guest_span(base_,str,8);
+            uint16_t cap=0;std::memcpy(&cap,p+2,2);
+            const uint16_t n=static_cast<uint16_t>(target->size());
+            if(a(2))write(a(2),n);
+            if(n>cap){ret(0xc0000023u,3);return true;}
+            if(n)std::memcpy(x86_guest_span(base_,read(str+4),n),target->data(),n);
+            std::memcpy(p,&n,2);ret(0,3);return true;
+        }
         if(ord==67||ord==69){
             auto str=[&](uint32_t addr,std::string& out){
                 auto* s=x86_guest_span(base_,addr,8);uint16_t n=0,cap=0;
@@ -472,6 +495,38 @@ public:
             ret(size,1);return true;
         }
         if(ord==174){ret(pages().span(a(0),1)?1:0,1);return true;}
+        if(ord==305||ord==304){
+            if(ord==305){
+                int64_t t=0;std::memcpy(&t,x86_guest_span(base_,a(0),8),8);
+                if(t<0)return false;
+                const int64_t seconds=t/10000000-11644473600ll;
+                const int64_t days=(seconds>=0?seconds:seconds-86399)/86400;
+                const int64_t rem=seconds-days*86400;
+                const int64_t z=days+719468,era=(z>=0?z:z-146096)/146097;
+                const unsigned doe=unsigned(z-era*146097),yoe=(doe-doe/1460+doe/36524-doe/146096)/365;
+                int64_t y=yoe+era*400;
+                const unsigned doy=doe-(365*yoe+yoe/4-yoe/100),mp=(5*doy+2)/153;
+                const unsigned day=doy-(153*mp+2)/5+1,m=mp<10?mp+3:mp-9;
+                y+=m<=2;if(y<1601||y>32767)return false;
+                const uint16_t f[8]={uint16_t(y),uint16_t(m),uint16_t(day),uint16_t(rem/3600),uint16_t(rem/60%60),uint16_t(rem%60),uint16_t(t/10000%1000),uint16_t(((days+4)%7+7)%7)};
+                std::memcpy(x86_guest_span(base_,a(1),sizeof f),f,sizeof f);ret(0,2);return true;
+            }
+            uint16_t f[8];std::memcpy(f,x86_guest_span(base_,a(0),sizeof f),sizeof f);
+            const int64_t y=f[0],m=f[1],d=f[2];
+            const bool leap=y%4==0&&(y%100!=0||y%400==0);
+            const unsigned md[12]={31,leap?29u:28u,31,30,31,30,31,31,30,31,30,31};
+            if(y<1601||y>9999||m<1||m>12||d<1||d>md[m-1]||f[3]>23||f[4]>59||f[5]>59||f[6]>999){ret(0,2);return true;}
+            const int64_t yr=y-(m<=2),era=yr/400,yoe=yr-era*400,mp=m+(m>2?-3:9);
+            const int64_t days=era*146097+yoe*365+yoe/4-yoe/100+(153*mp+2)/5+d-1-719468;
+            const int64_t t=(days*86400+f[3]*3600+f[4]*60+f[5]+11644473600ll)*10000000ll+f[6]*10000ll;
+            std::memcpy(x86_guest_span(base_,a(1),8),&t,8);ret(1,2);return true;
+        }
+        if(ord==128){
+            const auto epoch=std::chrono::system_clock::now().time_since_epoch();
+            const auto ticks=std::chrono::duration_cast<std::chrono::microseconds>(epoch).count();
+            const uint64_t time=116444736000000000ull+static_cast<uint64_t>(ticks)*10;
+            std::memcpy(x86_guest_span(base_,a(0),8),&time,8);ret(0,1);return true;
+        }
         if(ord==301){
             const uint32_t status=a(0);
             uint32_t dos=0;
@@ -549,11 +604,29 @@ public:
         }
         if(ord==24){
             const uint32_t index=a(0),type=a(1),value=a(2),len=a(3),result=a(4);
+            if(index==0xff){
+                // XC_MAX_OS is the user settings block, not the whole EEPROM.
+                // Virtual console: UTC, English, standard video, stereo, M rating.
+                std::array<uint8_t,0x60> data{};
+                auto set=[&](size_t off,uint32_t v){std::memcpy(data.data()+off,&v,4);};
+                std::memcpy(data.data()+8,"UTC",3);std::memcpy(data.data()+12,"UTC",3);
+                set(0x30,1);set(0x3c,2);set(0x58,2);set(0x5c,1);
+                uint64_t sum=0;for(size_t i=4;i<data.size();i+=4){uint32_t w=0;std::memcpy(&w,data.data()+i,4);sum+=w;sum=(sum&0xffffffffu)+(sum>>32);}
+                set(0,~static_cast<uint32_t>(sum));
+                if(result)write(result,data.size());
+                if(type)write(type,3);
+                if(len<data.size()||!value){ret(0xc0000023u,5);return true;}
+                auto* p=x86_guest_span(base_,value,data.size());
+                std::memcpy(p,data.data(),data.size());
+                std::fprintf(log_,"[bound=unknown] guest_setting index=ff bytes=%u profile=virtual_utc\n",unsigned(data.size()));std::fflush(log_);
+                ret(0,5);return true;
+            }
             uint32_t v=0;
             switch(index){
                 case 7:v=1;break; // guest default English
                 case 0x0a:v=2;break; // virtual guest profile: Mature game rating
-                case 8:case 9:case 0x11:break; // standard video, stereo, automatic DST
+                case 0x11:v=2;break;
+                case 8:case 9:break; // standard video, stereo, automatic DST
                 case 0x12:case 0x104:v=1;break;
                 case 0x103:v=0x00400100;break;
                 default:std::fprintf(log_,"[bound=unknown] guest_setting_unimplemented index=%x bytes=%u\n",index,len);std::fflush(log_);return false; // unknown EEPROM contents
