@@ -20,8 +20,12 @@ jobs:
           '
       - name: Compile host bridge for local original-entry replay
         run: clang++ -std=c++17 -O1 -DTCNYC_VITA_SEGMENTED -Isdk/runtime -pthread -c platform/vita/b01/boot_guest.cpp -o /tmp/nyc-link-kit/boot_guest_host.o
+      - name: Export open-source bridge for private local replay
+        run: tar -czf /tmp/nyc-link-kit/bridge-source.tar.gz platform/vita/b01/boot_*.h platform/vita/b01/boot_guest.cpp sdk/runtime/cpu sdk/runtime/xbe
       - uses: actions/upload-artifact@v4
         with:
           name: nyc-vita-bridge
-          path: /tmp/nyc-link-kit/boot_guest_*.o
+          path: |
+            /tmp/nyc-link-kit/boot_guest_*.o
+            /tmp/nyc-link-kit/bridge-source.tar.gz
           retention-days: 3
