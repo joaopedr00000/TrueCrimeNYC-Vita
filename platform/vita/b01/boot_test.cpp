@@ -232,6 +232,23 @@ int main(){
         assert(hud.inline_quads==1&&hud.pixels()[3]==0xff123456);
         assert(hud.inline_packets==1&&!hud.inline_reject_format&&!hud.inline_reject_coords);
     }
+    {
+        BootPresenter hud;hud.front_end=false;
+        // Horizontal-first vertex submission with verified XYZRHW.
+        const uint32_t p[]={0x4035c,0,0x417fc,8,0x4194c,0xff123456,
+            0x101518,0,0,0,0x3f800000,
+            0x101518,0x40000000,0,0,0x3f800000,
+            0x101518,0x40000000,0x40000000,0,0x3f800000,
+            0x101518,0,0x40000000,0,0x3f800000};
+        assert(hud.decode(ram,2,2,0,p,sizeof p/4));
+        assert(hud.ui_rect_reordered==1&&hud.quads==1&&hud.pixels()[3]==0xff123456);
+        auto invalid=std::array<uint32_t,sizeof p/4>{};
+        std::copy(std::begin(p),std::end(p),invalid.begin());
+        invalid[10]=0; // W=0, not a verified screen-space quad
+        BootPresenter unsafe;unsafe.front_end=false;
+        assert(unsafe.decode(ram,2,2,0,invalid.data(),invalid.size()));
+        assert(unsafe.ui_rect_reordered==0&&unsafe.quads==0);
+    }
     BootPresenter renderer;
     const uint32_t p[]={0x417fc,8,0x4194c,0xff123456,
         0x101518,0,0,0,0,0x101518,0,0x40000000,0,0,

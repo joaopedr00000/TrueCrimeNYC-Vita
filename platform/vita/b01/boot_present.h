@@ -155,7 +155,8 @@ class BootPresenter {
     uint32_t color_=0xffffffff,offset_=0,format_=0,stride_=0,size_=0,palette_=0;
     uint32_t primitive_=0,target_=0,back_=0,vertices_=0;
     bool enabled_=false,texcoord_=false;
-    float u_=0,v_=0;
+    float u_=0,v_=0,z_=0;
+    bool immediate_screen_=true;
     std::vector<uint32_t> pixels_;
     static float real(uint32_t n){float v;std::memcpy(&v,&n,4);return v;}
     static uint32_t modulate(uint32_t sample,uint32_t color){
@@ -165,7 +166,7 @@ class BootPresenter {
             out|=std::min(255u,(((sample>>s)&255)*((color>>s)&255))>>7)<<s;
         return out;
     }
-    void quad(vita_guest::PageTable& pages){
+    void quad(vita_guest::PageTable& pages,bool verified_screen=false){
         if(target_!=back_){++ui_reject_target;return;}
         const auto &a=verts_[0],&b=verts_[1],&c=verts_[2],&d=verts_[3];
         for(auto v:verts_)for(float f:{v.x,v.y,v.u,v.v})
@@ -173,7 +174,7 @@ class BootPresenter {
         // The HUD may submit TL,TR,BR,BL instead of TL,BL,BR,TR.
         // Fix axis-aligned permutations without reopening arbitrary 3D quads.
         const bool rotated=a.x!=b.x||c.x!=d.x||a.y!=d.y||b.y!=c.y;
-        if(rotated&&!front_end&&normalize_rect(verts_))++ui_rect_reordered;
+        if(rotated&&!front_end&&verified_screen&&!scene_.depth_write&&normalize_rect(verts_))++ui_rect_reordered;
         else if(rotated){
 #ifdef TCNYC_USE_GXM
             // The textured GXM path uses all four corners. The software
@@ -241,7 +242,7 @@ class BootPresenter {
                 verts_[j]={real(q[0]),real(q[1]),enabled_?real(q[4]):0.f,enabled_?real(q[5]):0.f};
             }
             const auto before=quads;
-            quad(pages);
+            quad(pages,true);
             inline_quads+=quads-before;
         }
         verts_=saved;color_=saved_color;texcoord_=saved_uv;
@@ -293,15 +294,18 @@ class BootPresenter {
                 native().sky(dome_,scene_.transform());
             dome_.count=0;
 #endif
-            scene_.reset_strip();primitive_=val;vertices_=0;texcoord_=false;break;
+            scene_.reset_strip();primitive_=val;vertices_=0;texcoord_=false;immediate_screen_=true;break;
         case 0x194c:color_=val;break;
         case 0x18c8:u_=real(val);texcoord_=true;break;
         case 0x18cc:v_=real(val);break;
         case 0x1518:verts_[vertices_].x=real(val);break;
         case 0x151c:verts_[vertices_].y=real(val);break;
+        case 0x1520:
+            z_=real(val);
 #ifdef TCNYC_USE_GXM
-        case 0x1520:dome_.z=real(val);break;
+            dome_.z=z_;
 #endif
+            break;
         case 0x1524:
 #ifdef TCNYC_USE_GXM
             if(primitive_==6&&front_end&&!reuse_&&target_==back_&&!enabled_&&
@@ -310,7 +314,8 @@ class BootPresenter {
 #endif
             if(primitive_==8){
                 auto& v=verts_[vertices_];v.u=u_;v.v=v_;
-                if(++vertices_==4){quad(pages);vertices_=0;}
+                immediate_screen_=immediate_screen_&&real(val)==1.f&&z_>=0.f&&z_<=1.f;
+                if(++vertices_==4){quad(pages,immediate_screen_);vertices_=0;immediate_screen_=true;}
             }
             break;
         }
@@ -358,10 +363,10 @@ public:
              inline_reject_depth=0,inline_reject_format=0,inline_reject_coords=0;
     unsigned last_inline_words=0,last_inline_pos=0,last_inline_uv=0,last_inline_color=0;
     unsigned ui_rect_reordered=0,ui_reject_rotated=0,ui_reject_target=0,ui_reject_texture=0,ui_reject_surface=0,last_ui_format=0;
+    bool front_end=true;
     static uint32_t abgr(uint32_t c){return 0xff000000u|((c&255)<<16)|(c&0xff00)|((c>>16)&255);}
 #ifdef TCNYC_USE_GXM
     NativeScene& native(){return scene_.native;}
-    bool front_end=true;
     unsigned skin_batches()const{return scene_.skin_batches;}
     unsigned parallel_skin_vertices()const{return scene_.skin_vertices;}
 #endif
@@ -396,6 +401,7 @@ public:
             pending_=false;
             width_=width;height_=height;target_=back_=back;
             quads=textured=skipped=inline_quads=vertices_=primitive_=0;
+            immediate_screen_=true;
             targets_used_=0;
 #ifdef TCNYC_USE_GXM
             if(native().active())native().begin(reuse_,front_end);
