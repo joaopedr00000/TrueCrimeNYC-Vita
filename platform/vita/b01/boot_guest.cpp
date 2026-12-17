@@ -471,6 +471,11 @@ X86_FUNC(sub_002BECC0) {
         std::fprintf(out,"[build=B45] cpu_schedule pin_core=%d pin_rc=%08x serial_batches=%u slow_joins=%u max_join_us=%llu rect_reordered=%u\n",pool.main_core,unsigned(pool.pin_rc),pool.serial_batches,pool.slow_joins,static_cast<unsigned long long>(pool.max_join_us),presenter.ui_rect_reordered);
         std::fprintf(out,"[build=B45] matrix_fast=%u matrix_fallback=%u render_pins=%u render_pin_rc=%08x render_tid=%d\n",matrix_fast_calls,matrix_fallback_calls,pool.render_pins,unsigned(pool.render_pin_rc),pool.render_tid);
         std::fprintf(out,"[build=B45] cpu_hud skin_batches=%u parallel_skin_vertices=%u inline_hud_quads=%u main_cpu=%d main_affinity=%08x\n",presenter.skin_batches(),presenter.parallel_skin_vertices(),presenter.inline_quads,sceKernelGetCpuId(),unsigned(sceKernelGetThreadCpuAffinityMask(sceKernelGetThreadId())));
+        const auto& hs=presenter.hud_surfaces();
+        std::fprintf(out,"[build=B45] hud_targets=%u restored=%u invalidated=%u overflow=%u\n",hs.used,hs.restored,hs.invalid,hs.overflow);
+        for(unsigned i=0;i<hs.used;++i){const auto& s=hs.surfaces[i];
+            std::fprintf(out,"[build=B45] hud_surface offset=%08x size=%ux%u format=%08x pitch=%u clears=%u quads=%u world=%u inline=%u samples=%u valid=%u\n",
+                s.offset,s.w,s.h,s.format,s.pitch,s.clear_count,s.quad_count,s.world_count,s.inline_count,s.samples,unsigned(s.valid));}
         std::fprintf(out,"[build=B45] ui_reject rotated=%u target=%u texture=%u surface=%u last_texture_fmt=%02x inline_packets=%u primitive=%u inline_target=%u depth=%u layout=%u coords=%u last_words=%u pos=%02x uv=%02x color=%02x\n",
             presenter.ui_reject_rotated,presenter.ui_reject_target,presenter.ui_reject_texture,presenter.ui_reject_surface,presenter.last_ui_format,presenter.inline_packets,presenter.inline_reject_primitive,presenter.inline_reject_target,presenter.inline_reject_depth,presenter.inline_reject_format,presenter.inline_reject_coords,presenter.last_inline_words,presenter.last_inline_pos,presenter.last_inline_uv,presenter.last_inline_color);
         std::fprintf(out,"[build=B45] mesh_bytes=%u mesh_hits=%u mesh_misses=%u reused_vertices=%u\n",
