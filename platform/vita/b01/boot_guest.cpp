@@ -7,6 +7,9 @@
 #include "boot_status.h"
 #include "boot_present.h"
 #include "boot_matrix.h"
+#ifdef TCNYC_NATIVE_PGO_GENERATE
+extern "C" void __gcov_dump();
+#endif
 #include "boot_exact_math.h"
 #include "cpu/x86_ops.h"
 #include "cpu/vita_profile.h"
@@ -181,7 +184,7 @@ void d3d_checkpoint(const char* name,unsigned& count,X86Context& ctx,uint8_t* ba
     auto* table=reinterpret_cast<vita_guest::PageTable*>(base);
     uint32_t caller=0;
     if(auto* p=table->span(ctx.esp,4))std::memcpy(&caller,p,4);
-    std::fprintf(out,"[build=B50] d3d_hook name=%s call=%u caller=%08x mode=original\n",name,count,caller);
+    std::fprintf(out,"[build=B51] d3d_hook name=%s call=%u caller=%08x mode=original\n",name,count,caller);
     std::fflush(out);
 }
 }
@@ -256,7 +259,7 @@ X86_FUNC(sub_0024C020) {
             for(unsigned i=0;i<extra;++i)X86_MEM32(nodes+i*12)=i+1==extra?next:nodes+(i+1)*12;
             X86_MEM32(slot)=nodes;
             extended=true;
-            std::fprintf(out,"[build=B50] stream_ring extra=%u\n",extra);
+            std::fprintf(out,"[build=B51] stream_ring extra=%u\n",extra);
         }
     }
     const uint32_t request=arg(ctx,base,0);
@@ -310,7 +313,7 @@ X86_FUNC(sub_00294AC2) {
     }
     // DSERR_NODRIVER is handled by the game. No simulated audio device.
     if(auto dst=arg(ctx,base,1))X86_MEM32(dst)=0;
-    std::fprintf(out,"[build=B50] xbox_dsound_unavailable DirectSoundCreate status=88780078\n");
+    std::fprintf(out,"[build=B51] xbox_dsound_unavailable DirectSoundCreate status=88780078\n");
     done(ctx,0x88780078,3);
 }
 // Listener updates are issued every frame even after a failed open.
@@ -334,7 +337,7 @@ X86_EXTERN_FUNC(__imp__sub_00241020);
 X86_FUNC(sub_00241020) {
     const auto caller=X86_MEM32(ctx.esp);
     if(caller==0xa9a58||caller==0xa9a66||caller==0xa9a74||caller==0xa9a80){
-        std::fprintf(out,"[build=B50] startup_movie_skipped caller=%08x\n",caller);
+        std::fprintf(out,"[build=B51] startup_movie_skipped caller=%08x\n",caller);
         done(ctx,0,0);return; // cdecl, caller pops the three arguments
     }
     __imp__sub_00241020(ctx,base);
@@ -407,7 +410,7 @@ void report_cpu_window(unsigned frames,uint64_t wall){
         previous=info;last=now;
     }else last=0;
     const unsigned au=audio.mix_us(),ac=audio.mix_calls(),gu=threads->gate_wait_us(),gw=threads->gate_waits();
-    std::fprintf(out,"[bound=unknown] [profile=B50] cpu_system_busy_permille=%d,%d,%d,%d active_mask=%08x rc=%08x audio_mix_avg_us=%u audio_mix_calls=%u gate_waits=%u gate_wait_us=%u wall_us=%llu gpu_mhz=%d\n",
+    std::fprintf(out,"[bound=unknown] [profile=B51] cpu_system_busy_permille=%d,%d,%d,%d active_mask=%08x rc=%08x audio_mix_avg_us=%u audio_mix_calls=%u gate_waits=%u gate_wait_us=%u wall_us=%llu gpu_mhz=%d\n",
         busy[0],busy[1],busy[2],busy[3],info.activeCpuMask,unsigned(rc),(au-previous_audio)/frames,ac-previous_calls,gw-previous_gate_waits,gu-previous_gate_us,(unsigned long long)wall,scePowerGetGpuClockFrequency());
     previous_audio=au;previous_calls=ac;previous_gate_us=gu;previous_gate_waits=gw;
 }
@@ -420,10 +423,10 @@ struct FrameStats {
         static unsigned calls0=0,samples0=0,fast0=0,fs0=0;static uint64_t us0=0,fu0=0;
         const unsigned calls=matrix_fallback_calls-calls0,n=matrix_samples-samples0;
         const auto us=matrix_sample_us-us0;
-        if(frames)std::fprintf(out,"[bound=unknown] [profile=B50] matrix_window calls=%u samples=%u sampled_us=%llu estimated_original_us_per_frame=%llu method=systematic_call_sample\n",calls,n,(unsigned long long)us,(unsigned long long)(n&&frames?us*calls/n/frames:0));
+        if(frames)std::fprintf(out,"[bound=unknown] [profile=B51] matrix_window calls=%u samples=%u sampled_us=%llu estimated_original_us_per_frame=%llu method=systematic_call_sample\n",calls,n,(unsigned long long)us,(unsigned long long)(n&&frames?us*calls/n/frames:0));
         const unsigned fast=matrix_fast_calls-fast0,fn=matrix_fast_samples-fs0;
         const uint64_t fu=matrix_fast_sample_us-fu0;
-        if(frames)std::fprintf(out,"[bound=unknown] [profile=B50] matrix_native_window calls=%u samples=%u sampled_us=%llu estimated_native_us_per_frame=%llu\n",fast,fn,(unsigned long long)fu,(unsigned long long)(fn?fu*fast/fn/frames:0));
+        if(frames)std::fprintf(out,"[bound=unknown] [profile=B51] matrix_native_window calls=%u samples=%u sampled_us=%llu estimated_native_us_per_frame=%llu\n",fast,fn,(unsigned long long)fu,(unsigned long long)(fn?fu*fast/fn/frames:0));
         fast0=matrix_fast_calls;fs0=matrix_fast_samples;fu0=matrix_fast_sample_us;
         calls0=matrix_fallback_calls;samples0=matrix_samples;us0=matrix_sample_us;
     }
@@ -439,7 +442,7 @@ struct FrameStats {
         const auto us=elapsed(start);
         if(!us||(count<60&&us<3000000))return;
         auto avg=[this](uint64_t v){return unsigned(v/count);};
-        std::fprintf(out,"[build=B50] perf swap=%u frames=%u fps_x10=%u frame_us=%u scene_submit_us=%u draw_us=%u display_us=%u wait_us=%u push_bytes=%u cached=%u\n",
+        std::fprintf(out,"[build=B51] perf swap=%u frames=%u fps_x10=%u frame_us=%u scene_submit_us=%u draw_us=%u display_us=%u wait_us=%u push_bytes=%u cached=%u\n",
             swap,count,unsigned(count*10000000ull/us),avg(us),avg(submission),avg(draw),avg(display),avg(wait),avg(bytes),cached);
         // CPU-side wall times are not GPU utilization. Report the measured
         // dominant CPU submission stage only, without claiming a GPU bound.
@@ -447,7 +450,7 @@ struct FrameStats {
             std::fprintf(out,"[CPU-bound] cause=guest_scene_submission_dominant scene_us=%u draw_us=%u frame_us=%u gpu_utilization=unmeasured\n",avg(submission),avg(draw),avg(us));
         else
             std::fprintf(out,"[bound=unknown] cause=needs_cpu_gpu_profile scene_us=%u draw_us=%u frame_us=%u\n",avg(submission),avg(draw),avg(us));
-        std::fprintf(out,"[bound=unknown] [profile=B50] frame_window swap=%u frames=%u wall_us=%llu gxm_fence_avg_us=%u draw_display_excluding_fence_avg_us=%u other_avg_us=%u\n",
+        std::fprintf(out,"[bound=unknown] [profile=B51] frame_window swap=%u frames=%u wall_us=%llu gxm_fence_avg_us=%u draw_display_excluding_fence_avg_us=%u other_avg_us=%u\n",
             swap,count,(unsigned long long)us,avg(fence),avg(draw+display>fence?draw+display-fence:0),avg(us>submission+draw+display+wait?us-submission-draw-display-wait:0));
 #ifdef __vita__
         report_cpu_window(count,us);
@@ -456,7 +459,7 @@ struct FrameStats {
         static uint64_t io0=0;static unsigned ic0=0;
         if(threads){
             const auto now=threads->io_us();const auto calls=threads->io_calls();
-            std::fprintf(out,"[bound=unknown] [profile=B50] io_window calls=%u io_avg_us=%llu\n",calls-ic0,(unsigned long long)((now-io0)/count));
+            std::fprintf(out,"[bound=unknown] [profile=B51] io_window calls=%u io_avg_us=%llu\n",calls-ic0,(unsigned long long)((now-io0)/count));
             io0=now;ic0=calls;
         }
         std::fflush(out);
@@ -550,34 +553,35 @@ X86_FUNC(sub_002BECC0) {
 #ifdef __vita__
         audio.report(out);
 #endif
-        std::fprintf(out,"[build=B50] guest_d3d_samples indexed_calls=%u indexed_samples=%u indexed_us=%llu up_calls=%u up_samples=%u up_us=%llu texture_calls=%u texture_samples=%u texture_us=%llu\n",
+        std::fprintf(out,"[build=B51] guest_d3d_samples indexed_calls=%u indexed_samples=%u indexed_us=%llu up_calls=%u up_samples=%u up_us=%llu texture_calls=%u texture_samples=%u texture_us=%llu\n",
             indexed_sample.calls,indexed_sample.samples,(unsigned long long)indexed_sample.us,up_sample.calls,up_sample.samples,(unsigned long long)up_sample.us,texture_sample.calls,texture_sample.samples,(unsigned long long)texture_sample.us);
-        std::fprintf(out,"[build=B50] engine_swap=%u bytes=%u decoded=%u ui_quads=%u textured=%u skipped=%u triangles=%u skin_vertices=%u\n",
+        std::fprintf(out,"[build=B51] engine_swap=%u bytes=%u decoded=%u ui_quads=%u textured=%u skipped=%u triangles=%u skin_vertices=%u\n",
             swap,used,unsigned(decoded),presenter.quads,presenter.textured,presenter.skipped,presenter.triangles(),presenter.skinned());
 #ifdef TCNYC_USE_GXM
         const auto& engine=presenter.native();
         const auto& pool=engine.pool;
-        std::fprintf(out,"[build=B50] texture_worker_mask=%x jobs_cpu0=%u jobs_cpu1=%u jobs_cpu2=%u jobs_cpu3=%u batches=%u join_total_us=%llu\n",
+        std::fprintf(out,"[build=B51] texture_worker_mask=%x jobs_cpu0=%u jobs_cpu1=%u jobs_cpu2=%u jobs_cpu3=%u batches=%u join_total_us=%llu\n",
             pool.mask,pool.jobs(0),pool.jobs(1),pool.jobs(2),pool.jobs(3),pool.dispatches,static_cast<unsigned long long>(pool.wait_us));
-        std::fprintf(out,"[build=B50] worker_active_us cpu0=%llu cpu1=%llu cpu2=%llu cpu3=%llu grouped_batches=%u grouped_packets=%u grouped_vertices=%u\n",
+        std::fprintf(out,"[build=B51] worker_active_us cpu0=%llu cpu1=%llu cpu2=%llu cpu3=%llu grouped_batches=%u grouped_packets=%u grouped_vertices=%u\n",
             (unsigned long long)pool.work_us(0),(unsigned long long)pool.work_us(1),(unsigned long long)pool.work_us(2),(unsigned long long)pool.work_us(3),presenter.grouped_skin_batches(),presenter.grouped_skin_packets(),presenter.grouped_skin_vertices());
-        std::fprintf(out,"[build=B50] pipeline overlap_batches=%u overlap_fallbacks=%u foreground_us=%llu tail_us=%llu nested_serial=%u\n",pool.overlap_batches,pool.overlap_fallbacks,(unsigned long long)pool.overlap_foreground_us,(unsigned long long)pool.overlap_tail_us,pool.nested_serial);
-        std::fprintf(out,"[build=B50] group_prepare_us=%llu group_serial=%u\n",(unsigned long long)presenter.grouped_prepare_us(),presenter.grouped_serial());
-        std::fprintf(out,"[build=B50] cpu_schedule pin_core=%d pin_rc=%08x serial_batches=%u slow_joins=%u max_join_us=%llu rect_reordered=%u\n",pool.main_core,unsigned(pool.pin_rc),pool.serial_batches,pool.slow_joins,static_cast<unsigned long long>(pool.max_join_us),presenter.ui_rect_reordered);
-        std::fprintf(out,"[build=B50] palette_rebuilds=%u matrix_samples=%u matrix_sample_us=%llu\n",presenter.palette_rebuilds(),matrix_samples,(unsigned long long)matrix_sample_us);
-        std::fprintf(out,"[build=B50] matrix_fast=%u matrix_fallback=%u render_pins=%u render_pin_rc=%08x render_tid=%d\n",matrix_fast_calls,matrix_fallback_calls,pool.render_pins,unsigned(pool.render_pin_rc),pool.render_tid);
-        std::fprintf(out,"[build=B50] cpu_hud skin_batches=%u parallel_skin_vertices=%u inline_hud_quads=%u main_cpu=%d main_affinity=%08x\n",presenter.skin_batches(),presenter.parallel_skin_vertices(),presenter.inline_quads,sceKernelGetCpuId(),unsigned(sceKernelGetThreadCpuAffinityMask(sceKernelGetThreadId())));
+        std::fprintf(out,"[build=B51] pipeline overlap_batches=%u overlap_fallbacks=%u foreground_us=%llu tail_us=%llu nested_serial=%u\n",pool.overlap_batches,pool.overlap_fallbacks,(unsigned long long)pool.overlap_foreground_us,(unsigned long long)pool.overlap_tail_us,pool.nested_serial);
+        std::fprintf(out,"[build=B51] group_prepare_us=%llu group_serial=%u\n",(unsigned long long)presenter.grouped_prepare_us(),presenter.grouped_serial());
+        std::fprintf(out,"[build=B51] cpu_schedule pin_core=%d pin_rc=%08x serial_batches=%u slow_joins=%u max_join_us=%llu rect_reordered=%u\n",pool.main_core,unsigned(pool.pin_rc),pool.serial_batches,pool.slow_joins,static_cast<unsigned long long>(pool.max_join_us),presenter.ui_rect_reordered);
+        std::fprintf(out,"[build=B51] palette_rebuilds=%u matrix_samples=%u matrix_sample_us=%llu\n",presenter.palette_rebuilds(),matrix_samples,(unsigned long long)matrix_sample_us);
+        std::fprintf(out,"[build=B51] matrix_fast=%u matrix_fallback=%u render_pins=%u render_pin_rc=%08x render_tid=%d\n",matrix_fast_calls,matrix_fallback_calls,pool.render_pins,unsigned(pool.render_pin_rc),pool.render_tid);
+        std::fprintf(out,"[build=B51] cpu_hud skin_batches=%u parallel_skin_vertices=%u inline_hud_quads=%u main_cpu=%d main_affinity=%08x\n",presenter.skin_batches(),presenter.parallel_skin_vertices(),presenter.inline_quads,sceKernelGetCpuId(),unsigned(sceKernelGetThreadCpuAffinityMask(sceKernelGetThreadId())));
         const auto& hs=presenter.hud_surfaces();
-        std::fprintf(out,"[build=B50] hud_targets=%u restored=%u invalidated=%u overflow=%u\n",hs.used,hs.restored,hs.invalid,hs.overflow);
+        std::fprintf(out,"[build=B51] hud_targets=%u restored=%u invalidated=%u overflow=%u\n",hs.used,hs.restored,hs.invalid,hs.overflow);
         for(unsigned i=0;i<hs.used;++i){const auto& s=hs.surfaces[i];
-            std::fprintf(out,"[build=B50] hud_surface offset=%08x size=%ux%u format=%08x pitch=%u clears=%u quads=%u world=%u inline=%u samples=%u valid=%u\n",
+            std::fprintf(out,"[build=B51] hud_surface offset=%08x size=%ux%u format=%08x pitch=%u clears=%u quads=%u world=%u inline=%u samples=%u valid=%u\n",
                 s.offset,s.w,s.h,s.format,s.pitch,s.clear_count,s.quad_count,s.world_count,s.inline_count,s.samples,unsigned(s.valid));}
-        std::fprintf(out,"[build=B50] ui_reject rotated=%u target=%u texture=%u surface=%u last_texture_fmt=%02x inline_packets=%u primitive=%u inline_target=%u depth=%u layout=%u coords=%u last_words=%u pos=%02x uv=%02x color=%02x\n",
+        std::fprintf(out,"[build=B51] ui_reject rotated=%u target=%u texture=%u surface=%u last_texture_fmt=%02x inline_packets=%u primitive=%u inline_target=%u depth=%u layout=%u coords=%u last_words=%u pos=%02x uv=%02x color=%02x\n",
             presenter.ui_reject_rotated,presenter.ui_reject_target,presenter.ui_reject_texture,presenter.ui_reject_surface,presenter.last_ui_format,presenter.inline_packets,presenter.inline_reject_primitive,presenter.inline_reject_target,presenter.inline_reject_depth,presenter.inline_reject_format,presenter.inline_reject_coords,presenter.last_inline_words,presenter.last_inline_pos,presenter.last_inline_uv,presenter.last_inline_color);
-        std::fprintf(out,"[build=B50] mesh_bytes=%u mesh_hits=%u mesh_misses=%u reused_vertices=%u\n",
+        std::fprintf(out,"[build=B51] mesh_bytes=%u mesh_hits=%u mesh_misses=%u reused_vertices=%u\n",
                      engine.mesh.bytes,engine.mesh.hits,engine.mesh.misses,engine.mesh.reused);
-        std::fprintf(out,"[build=B50] render_state descriptor_reuses=%u transform_reuses=%u menu_cache=%u matrix_fast=%u\n",engine.descriptor_reuses,engine.transform_reuses,unsigned(menu_cache_enabled),unsigned(matrix_fast_enabled));
-        std::fprintf(out,"[build=B50] gpu_draws=%u gpu_dropped=%u arena_bytes=%u resident_bytes=%u geometry_bytes=%u ui_bytes=%u fx=%u texture_hits=%u texture_uploads=%u fence_us=%llu merged_strips=%u projection_x1000=%u\n",engine.calls,engine.dropped,engine.used(),engine.resident_bytes(),engine.geometry_bytes(),engine.ui_bytes(),engine.effects,engine.hits,engine.uploads,static_cast<unsigned long long>(engine.fence_us),engine.merged,unsigned(engine.projection_x*1000.f));
+        std::fprintf(out,"[build=B51] render_state descriptor_reuses=%u transform_reuses=%u menu_cache=%u matrix_fast=%u\n",engine.descriptor_reuses,engine.transform_reuses,unsigned(menu_cache_enabled),unsigned(matrix_fast_enabled));
+        std::fprintf(out,"[build=B51] texture_cache ways=8 entries=4096 probes=%u evictions=%u\n",engine.cache_probes,engine.cache_evictions);
+        std::fprintf(out,"[build=B51] gpu_draws=%u gpu_dropped=%u arena_bytes=%u resident_bytes=%u geometry_bytes=%u ui_bytes=%u fx=%u texture_hits=%u texture_uploads=%u fence_us=%llu merged_strips=%u projection_x1000=%u\n",engine.calls,engine.dropped,engine.used(),engine.resident_bytes(),engine.geometry_bytes(),engine.ui_bytes(),engine.effects,engine.hits,engine.uploads,static_cast<unsigned long long>(engine.fence_us),engine.merged,unsigned(engine.projection_x*1000.f));
 #endif
         std::fflush(out);
     }
@@ -601,6 +605,14 @@ X86_FUNC(sub_002BECC0) {
 #endif
     stats.wait+=FrameStats::elapsed(waiting);
     stats.record(swap,used,presenter.reused());
+#ifdef TCNYC_NATIVE_PGO_GENERATE
+    static unsigned mission_swaps=0;
+    if(threads->mission_started&&++mission_swaps==600){
+        ::__gcov_dump();
+        std::fprintf(out,"[build=B51] native_pgo_dump_requested=1 swap=%u\n",swap);
+        std::fflush(out);
+    }
+#endif
     if(swap%60==0){
         const auto saved=tcnyc::profile::suspend();
         tcnyc::profile::report(out,threads->mission_started?2:1,swap);
@@ -615,7 +627,7 @@ int main(int argc,char** argv){
 #ifdef __vita__
     (void)argc; (void)argv;
     sceIoMkdir("ux0:data/TrueCrimeNYC",0777);
-    out=std::fopen("ux0:data/TrueCrimeNYC/boot-b50.log","w");
+    out=std::fopen("ux0:data/TrueCrimeNYC/boot-b51.log","w");
     if(!out)return 1;
     const char* path="ux0:data/TrueCrimeNYC/default.xbe";
 #else
@@ -631,7 +643,12 @@ int main(int argc,char** argv){
     matrix_fast_enabled=std::getenv("TCNYC_MATRIX_FAST")!=nullptr&&std::getenv("TCNYC_MATRIX_DISABLE")==nullptr;
     menu_cache_enabled=std::getenv("TCNYC_MENU_CACHE")!=nullptr;
 #endif
-    std::fprintf(out,"[build=B50] native_entry revision=b50-overlap matrix_fast=%u menu_cache=%u\n",unsigned(matrix_fast_enabled),unsigned(menu_cache_enabled));
+    std::fprintf(out,"[build=B51] native_entry revision=b51-o3-native-lto matrix_fast=%u menu_cache=%u\n",unsigned(matrix_fast_enabled),unsigned(menu_cache_enabled));
+#ifdef TCNYC_NATIVE_LTO
+    std::fprintf(out,"[build=B51] native_lto=1\n");
+#else
+    std::fprintf(out,"[build=B51] native_lto=0\n");
+#endif
     std::fflush(out);
     int status=1;
     xbe_draw_radius_scale=.7f;
@@ -640,20 +657,20 @@ int main(int argc,char** argv){
 #ifdef __vita__
     const int before=scePowerGetArmClockFrequency();
     const int rc=before>0&&before<444?scePowerSetArmClockFrequency(444):0;
-    std::fprintf(out,"[build=B50] cpu_before_mhz=%d cpu_mhz=%d clock_rc=%08x\n",
+    std::fprintf(out,"[build=B51] cpu_before_mhz=%d cpu_mhz=%d clock_rc=%08x\n",
                  before,scePowerGetArmClockFrequency(),unsigned(rc));
     if(enabled("ux0:data/TrueCrimeNYC/dmr.enable")){
         const int rc=sceAppMgrGrowMemory(125u<<20,0);
-        std::fprintf(out,"[build=B50] optional_dmr rc=%08x\n",unsigned(rc));
+        std::fprintf(out,"[build=B51] optional_dmr rc=%08x\n",unsigned(rc));
     }
     SceKernelFreeMemorySizeInfo info{};info.size=sizeof info;
     if(sceKernelGetFreeMemorySize(&info)>=0)
-        std::fprintf(out,"[build=B50] free_user=%d free_cdram=%d\n",info.size_user,info.size_cdram);
+        std::fprintf(out,"[build=B51] free_user=%d free_cdram=%d\n",info.size_user,info.size_cdram);
 #ifdef TCNYC_USE_GXM
     const bool native=!enabled("ux0:data/TrueCrimeNYC/cpu.enable")&&presenter.native().start();
     gpu.wide=native;
     sceKernelGetFreeMemorySize(&info);
-    std::fprintf(out,"[build=B50] renderer=%s free_cdram=%d free_user=%d arena_capacity=%u\n",
+    std::fprintf(out,"[build=B51] renderer=%s free_cdram=%d free_user=%d arena_capacity=%u\n",
         native?"gxm_960x544":"cpu_fallback",info.size_cdram,info.size_user,presenter.native().capacity());
 #else
     if(enabled("ux0:data/TrueCrimeNYC/gxm-probe.enable"))tcnyc::vita::probe_gxm(out);
@@ -685,14 +702,14 @@ int main(int argc,char** argv){
             bool abort=false;
             try{X86_PUSH32(0);x86_icall(ctx,base,image.entry);}
             catch(const tcnyc::vita::ThreadExit& e){std::fprintf(out,"[bound=unknown] initial_thread_exit status=%08x\n",e.status);}
-            catch(const std::bad_alloc&){std::fprintf(out,"[build=B50] cause=initial_memory_exhausted\n");abort=true;}
+            catch(const std::bad_alloc&){std::fprintf(out,"[build=B51] cause=initial_memory_exhausted\n");abort=true;}
             catch(...){abort=true;}
             status=runtime.finish(abort)?2:(abort?2:3);tcnyc::profile::stop();threads=nullptr;active_image=nullptr;
-            std::fprintf(out,"[build=B50] pbus_shadow accesses=%u command_status=%08x\n",image.table().pbus_accesses,image.table().pbus_command_status);
-            std::fprintf(out,"[build=B50] interrupt_mask_shadow crtc_accesses=%u crtc=%08x timer_accesses=%u timer=%08x irq_delivery=0\n",image.table().crtc_accesses,image.table().crtc_interrupt_enable,image.table().timer_accesses,image.table().timer_interrupt_enable);
-            std::fprintf(out,"[build=B50] pci_identity_accesses=%u pci_config_accesses=%u\n",image.table().identity_accesses,image.table().pci_config_accesses);
-            std::fprintf(out,"[build=B50] pmc_accesses=%u enable=%08x irq_mask=%08x\n",image.table().pmc_accesses,image.table().pmc_enable,image.table().pmc_intr_en);
-            std::fprintf(out,"[build=B50] pll=%u timer_config=%u pfb=%u\n",image.table().pll_accesses,image.table().timer_config_accesses,image.table().pfb_accesses);
+            std::fprintf(out,"[build=B51] pbus_shadow accesses=%u command_status=%08x\n",image.table().pbus_accesses,image.table().pbus_command_status);
+            std::fprintf(out,"[build=B51] interrupt_mask_shadow crtc_accesses=%u crtc=%08x timer_accesses=%u timer=%08x irq_delivery=0\n",image.table().crtc_accesses,image.table().crtc_interrupt_enable,image.table().timer_accesses,image.table().timer_interrupt_enable);
+            std::fprintf(out,"[build=B51] pci_identity_accesses=%u pci_config_accesses=%u\n",image.table().identity_accesses,image.table().pci_config_accesses);
+            std::fprintf(out,"[build=B51] pmc_accesses=%u enable=%08x irq_mask=%08x\n",image.table().pmc_accesses,image.table().pmc_enable,image.table().pmc_intr_en);
+            std::fprintf(out,"[build=B51] pll=%u timer_config=%u pfb=%u\n",image.table().pll_accesses,image.table().timer_config_accesses,image.table().pfb_accesses);
             std::fprintf(out,"[bound=unknown] phase=bootstrap_end gameplay=not_validated status=%d\n",status);
         }
     }catch(const Stop& e){status=e.status;}
