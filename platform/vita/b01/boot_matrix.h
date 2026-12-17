@@ -25,6 +25,18 @@ inline bool fast_matrix(X86Context& ctx,uint8_t* base){
     // Guest aliases may map the same physical backing at different VAs.
     const auto d=uintptr_t(dst),q=uintptr_t(right);
     if(d!=q&&(d<q?q-d:d-q)<64)return false;
+    // NEON can flush tiny results and canonicalize NaNs. Keep unusual
+    // operands on the original implementation; bounded normal operands
+    // also keep intermediates away from overflow/subnormal products.
+    auto ordinary=[](const uint8_t* p){
+        for(unsigned i=0;i<16;++i){
+            uint32_t bits;std::memcpy(&bits,p+4*i,4);
+            const unsigned magnitude=bits&0x7fffffffu;
+            if(magnitude&&(magnitude<0x2b800000u||magnitude>0x53800000u))return false;
+        }
+        return true;
+    };
+    if(!ordinary(left)||!ordinary(right))return false;
     MatrixVec l[4];for(unsigned i=0;i<4;++i)l[i]=matrix_load(left+16*i);
     MatrixVec p0{},p1{},p2{},p3{},hi{},result{};
     for(unsigned i=0;i<4;++i){

@@ -50,7 +50,8 @@ class BootThreads {
     std::array<uint32_t,slots> priorities_{};
     uint64_t started_=0;
     uint32_t references_=0,reads_=0,opens_=0,vm_calls_=0,alloc_calls_=0;
-    uint64_t read_bytes_=0,last_flush_=0;
+    uint64_t read_bytes_=0,last_flush_=0,io_us_=0;
+    unsigned io_calls_=0;
     bool logged_profile_=false;
     void checkpoint(bool force=false){
         const auto now=now_us();
@@ -378,6 +379,8 @@ public:
         if(n&&reads_<=48){std::fprintf(log_,"[build=B40] apc_delivered count=%u owner=%08x\n",n,ctx.fs_base);checkpoint();}
         return n;
     }
+    uint64_t io_us()const{return io_us_;}
+    unsigned io_calls()const{return io_calls_;}
     unsigned gate_waits()const{return gate_waits_.load();}
     unsigned gate_wait_us()const{return gate_wait_us_.load();}
     uint32_t allocate_contiguous(uint32_t n){return alloc_contiguous(n,0,0xffffffffu,4096);}
@@ -628,7 +631,12 @@ public:
             if(iosb){write(iosb,status);write(iosb+4,status?0:(created?2:1));}
             if(!status&&!mission_started&&BootFiles::is_mission(resolved)){
                 mission_started=true;
-                files_.trim_cache(64); // reserve room for mission streaming
+                unsigned keep=64;
+#ifdef __vita__
+                SceKernelFreeMemorySizeInfo info{};info.size=sizeof info;
+                if(sceKernelGetFreeMemorySize(&info)>=0&&info.size_user>=48*1024*1024)keep=128;
+#endif
+                files_.trim_cache(keep); // bounded 4 or 8 MiB; low-RAM trim still applies
                 std::fprintf(log_,"[build=B40] mission_open file=%s background_cache=off\n",files_.basename_for(handle));
                 checkpoint(true);
             }
@@ -676,7 +684,9 @@ public:
                     checkpoint(true);
                 }
             }
+            const auto io_start=now_us();
             const auto status=ord==236?files_.write_file(a(0),buffer,n,off!=0,offset,done):files_.read(a(0),buffer,n,off!=0,offset,done);
+            io_us_+=now_us()-io_start;++io_calls_;
             if(ord==219)read_bytes_+=done;
             if(iosb){write(iosb,status);write(iosb+4,done);}
             write(f->body+4,1);

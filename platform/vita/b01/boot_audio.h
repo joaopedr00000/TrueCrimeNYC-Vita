@@ -9,6 +9,7 @@
 #include <cstring>
 #include <memory>
 #include <new>
+#include "boot_exact_math.h"
 #ifdef __vita__
 #include <psp2/audioout.h>
 #include <psp2/kernel/threadmgr.h>
@@ -28,7 +29,8 @@ class BootAudio {
     unsigned count_=0;
     struct Voice {
         const Clip* clip=nullptr;
-        unsigned block=0,phase=0;
+        unsigned block=0;
+        AudioPhase phase{};
         int16_t pcm[65]{};
     };
     std::array<Voice,6> voices_{};
@@ -63,7 +65,7 @@ class BootAudio {
         Voice* v=nullptr;
         for(auto& candidate:voices_)if(!candidate.clip){v=&candidate;break;}
         if(!v)v=&voices_[replace_++%voices_.size()];
-        v->clip=&clips_[id];v->block=v->phase=0;
+        v->clip=&clips_[id];v->block=0;v->phase={};
         decode(bank_.get()+v->clip->offset,v->pcm);
         ++played_;
     }
@@ -150,12 +152,11 @@ public:
         for(unsigned i=0;i<length;++i){
             int sum=0;
             for(auto& v:voices_)if(v.clip){
-                const auto index=v.phase/rate,frac=v.phase%rate;
+                const auto index=v.phase.index,frac=v.phase.frac;
                 const int a=v.pcm[index],b=v.pcm[index+1];
-                sum+=a+int((int64_t(b-a)*frac)/rate);
-                v.phase+=v.clip->hz;
-                if(v.phase>=64*rate){
-                    v.phase-=64*rate;v.block+=36;
+                sum+=interpolate_pcm(a,b,frac);
+                if(v.phase.advance(v.clip->hz)){
+                    v.block+=36;
                     if(v.block>=v.clip->bytes)v.clip=nullptr;
                     else decode(bank_.get()+v.clip->offset+v.block,v.pcm);
                 }
