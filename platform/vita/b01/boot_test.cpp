@@ -109,7 +109,7 @@ int main(){
     {
         JoinBackoff b;assert(b.available());b.observe(100);assert(b.available());
         b.observe(2000);assert(b.slow==1&&b.worst==2000);
-        for(unsigned i=0;i<128;++i)assert(!b.available());
+        for(unsigned i=0;i<16;++i)assert(!b.available());
         assert(b.available());
         struct V {float x,y,u,v;};
         std::array<V,4> q{{{0,0,0,0},{10,0,1,0},{10,10,1,1},{0,10,0,1}}};

@@ -52,6 +52,6 @@ else()
   target_link_libraries(tcnyc_entry_checkpoint PRIVATE SceIofilemgr_stub SceKernelThreadMgr_stub SceAppMgr_stub SceDisplay_stub SceSysmem_stub SceGxm_stub ScePower_stub SceCtrl_stub SceTouch_stub SceAudio_stub m)
   vita_create_self(entry-checkpoint.self tcnyc_entry_checkpoint)
   # Generated from the user's local XBE. Keep this build outside the checkout.
-  vita_create_vpk(TCNYC-B49.vpk TCNYC0030 entry-checkpoint.self
-    VERSION 00.49 NAME "True Crime - New York City")
+  vita_create_vpk(TCNYC-B50.vpk TCNYC0030 entry-checkpoint.self
+    VERSION 00.50 NAME "True Crime - New York City")
 endif()

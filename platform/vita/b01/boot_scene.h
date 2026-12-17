@@ -250,39 +250,73 @@ public:
     // NV097 DRAW_ARRAYS non-incrementing packets share the same vertex
     // streams, matrix palette, texture and render state. Decode multiple
     // packets concurrently, then submit in original order (including tails).
+#ifdef TCNYC_USE_GXM
+    // Two persistent CPU-side buffers, not guest stack or CDRAM.
+    // Both are read-only to submission once their preparation joins.
+    struct PreparedGroup {
+        static constexpr unsigned capacity=4;
+        struct Chunk {unsigned packet,offset;};
+        std::array<VertexSource,capacity> streams{};
+        std::array<std::array<Point,256>,capacity> points{};
+        std::array<Chunk,capacity*8> chunks{};
+        unsigned base=0,count=0,vertices=0,tasks=0;
+        bool prepared=false;
+    };
+    std::array<PreparedGroup,2> prepared_groups_{};
+#endif
     template<class Texture>
     void arrays_group(vita_guest::PageTable& pages,const uint32_t* values,unsigned count,const Texture& tex){
 #ifdef TCNYC_USE_GXM
         if(native.active()&&(format_&0xffff)==0x1432&&count>=2){
             prepare_skin_palette();
-            constexpr unsigned max_packets=8;
-            for(unsigned base=0;base<count;){
-                const unsigned k=std::min(max_packets,count-base);
-                std::array<VertexSource,max_packets> streams{};
-                std::array<std::array<Point,256>,max_packets> points;
-                unsigned vertices=0;
-                for(unsigned j=0;j<k;++j){streams[j]=source(pages,values[base+j]);vertices+=streams[j].n;}
-                if(k>=2&&vertices>=256){
-                    const auto prep_start=std::chrono::steady_clock::now();
-                    // One work claim per 32 vertices, across draw boundaries.
-                    // Every lane operates on disjoint ordinary RAM.
-                    WorkClaims claims(k*8,1);
-                    native.pool.split(vertices*1024u,k*8,[&](unsigned,unsigned){
-                        unsigned first,last;
-                        while(claims.claim(first,last)){
-                            const unsigned j=first/8,offset=(first%8)*32;
-                            const auto& s=streams[j];
-                            if(!s.p||offset>=s.n)continue;
-                            for(unsigned v=offset;v<std::min(s.n,offset+32);++v)
-                                points[j][v]=unpack(s.p+v*s.stride,s.skin+12*v);
-                        }
-                    },3,false);
-                    group_prepare_us+=std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-prep_start).count();
-                    ++group_batches;group_packets+=k;group_vertices+=vertices;
-                    for(unsigned j=0;j<k;++j)arrays(pages,values[base+j],tex,streams[j].p?points[j].data():nullptr);
-                }else {++group_serial;for(unsigned j=0;j<k;++j)arrays(pages,values[base+j],tex);}
-                base+=k;
+            auto load=[&](PreparedGroup& g,unsigned base,unsigned k){
+                g.base=base;g.count=k;g.vertices=g.tasks=0;g.prepared=false;
+                for(unsigned j=0;j<k;++j){
+                    auto& s=g.streams[j];s=source(pages,values[base+j]);
+                    g.vertices+=s.n;
+                    for(unsigned v=0;v<s.n;v+=32)g.chunks[g.tasks++]={j,v};
+                }
+            };
+            auto decode=[&](PreparedGroup& g,WorkClaims& claims){
+                unsigned first,last;
+                while(claims.claim(first,last))for(unsigned i=first;i<last;++i){
+                    const auto c=g.chunks[i];const auto& s=g.streams[c.packet];
+                    for(unsigned v=c.offset;v<std::min(s.n,c.offset+32);++v)
+                        g.points[c.packet][v]=unpack(s.p+v*s.stride,s.skin+12*v);
+                }
+            };
+            auto mark=[&](PreparedGroup& g){
+                g.prepared=true;++group_batches;group_packets+=g.count;group_vertices+=g.vertices;
+            };
+            auto submit_group=[&](PreparedGroup& g){
+                if(!g.prepared)++group_serial;
+                for(unsigned j=0;j<g.count;++j)
+                    arrays(pages,values[g.base+j],tex,g.prepared&&g.streams[j].p?g.points[j].data():nullptr);
+            };
+            auto& first=prepared_groups_[0];
+            unsigned k=count<=4?count:std::min(4u,count/2);
+            load(first,0,k);
+            if(first.vertices>=256){
+                const auto begin=std::chrono::steady_clock::now();
+                WorkClaims claims(first.tasks,1);
+                native.pool.split(first.vertices*1024u,first.tasks,[&](unsigned,unsigned){decode(first,claims);});
+                group_prepare_us+=std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-begin).count();
+                mark(first);
             }
+            unsigned slot=0,base=k;
+            while(base<count){
+                auto& current=prepared_groups_[slot];
+                auto& next=prepared_groups_[slot^1];
+                k=std::min(4u,count-base);load(next,base,k);
+                if(next.vertices>=128&&next.tasks){
+                    WorkClaims claims(next.tasks,1);
+                    auto prep=[&](){decode(next,claims);};
+                    native.pool.overlap(next.vertices*1024u,next.tasks,prep,[&](){submit_group(current);});
+                    mark(next);
+                }else submit_group(current);
+                slot^=1;base+=k;
+            }
+            submit_group(prepared_groups_[slot]);
             return;
         }
 #endif
