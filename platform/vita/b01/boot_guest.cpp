@@ -7,9 +7,7 @@
 #include "boot_status.h"
 #include "boot_present.h"
 #include "boot_matrix.h"
-#ifdef TCNYC_NATIVE_PGO_GENERATE
-extern "C" void __gcov_dump();
-#endif
+#include "boot_pgo.h"
 #include "boot_exact_math.h"
 #include "cpu/x86_ops.h"
 #include "cpu/vita_profile.h"
@@ -608,7 +606,7 @@ X86_FUNC(sub_002BECC0) {
 #ifdef TCNYC_NATIVE_PGO_GENERATE
     static unsigned mission_swaps=0;
     if(threads->mission_started&&++mission_swaps==600){
-        ::__gcov_dump();
+        tcnyc::vita::dump_native_pgo(out);
         std::fprintf(out,"[build=B51] native_pgo_dump_requested=1 swap=%u\n",swap);
         std::fflush(out);
     }
