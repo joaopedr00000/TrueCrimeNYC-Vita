@@ -14,7 +14,7 @@ struct SkinPalette {
         for(unsigned row=lo;row<hi;++row){
             const float* b=constants+4*row;
             for(unsigned j=0;j<4;++j)
-                bones[row].col[j]={b[j],b[4+j],b[8+j],0.f};
+                bones[row].col[j]=SkinVec{b[j],b[4+j],b[8+j],0.f};
         }
     }
     SkinVec transform(unsigned row,const float* xyz)const{
