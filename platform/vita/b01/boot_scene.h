@@ -21,6 +21,13 @@ class BootScene {
     uint32_t vertex_=0,format_=0,constant_=0;
     std::array<float,192*4> constants_{};
     SkinPalette skin_palette_;
+    unsigned skin_dirty_first_=768,skin_dirty_end_=0;
+    void prepare_skin_palette(){
+        if(skin_dirty_first_>=skin_dirty_end_)return;
+        skin_palette_.update(constants_.data(),skin_dirty_first_,skin_dirty_end_);
+        skin_dirty_first_=768;skin_dirty_end_=0;
+        ++palette_rebuilds;
+    }
     uint32_t indices_=0,weights_=0,index_fmt_=0,weight_fmt_=0;
     const float* matrix()const{return constants_.data()+188*4;}
     bool scale_uv_=false;
@@ -108,7 +115,7 @@ public:
     NativeScene native;
     const float* transform()const{return matrix();}
 #endif
-    unsigned triangles=0,skinned=0;
+    unsigned triangles=0,skinned=0,palette_rebuilds=0;
 #ifdef TCNYC_USE_GXM
     unsigned skin_batches=0,skin_vertices=0,group_batches=0,group_packets=0,group_vertices=0;
 #endif
@@ -160,9 +167,10 @@ public:
     void constants(const uint32_t* data,uint32_t count){
         const auto first=constant_;
         const auto end=std::min(192u*4,constant_+count);
-        if(first<end&&std::memcmp(constants_.data()+first,data,4*(end-first))){
+        if(first<end){
             std::memcpy(constants_.data()+first,data,4*(end-first));
-            skin_palette_.update(constants_.data(),first,end);
+            skin_dirty_first_=std::min(skin_dirty_first_,first);
+            skin_dirty_end_=std::max(skin_dirty_end_,end);
         }
         constant_+=count;
     }
@@ -189,7 +197,7 @@ public:
         if(!s.p||!tex.src||!tex.world()){run_=0;return;}
         const auto* p=s.p;const auto* skin=s.skin;
         const auto n=s.n,stride=s.stride;const bool animated=s.animated;
-        if(animated)skinned+=n;
+        if(animated){prepare_skin_palette();skinned+=n;}
 #ifdef TCNYC_USE_GXM
         if(native.active()){
             const auto prefix=std::min(run_,2u);
@@ -244,6 +252,7 @@ public:
     void arrays_group(vita_guest::PageTable& pages,const uint32_t* values,unsigned count,const Texture& tex){
 #ifdef TCNYC_USE_GXM
         if(native.active()&&(format_&0xffff)==0x1432&&count>=2){
+            prepare_skin_palette();
             constexpr unsigned max_packets=8;
             for(unsigned base=0;base<count;){
                 const unsigned k=std::min(max_packets,count-base);
