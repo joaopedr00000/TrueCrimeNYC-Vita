@@ -102,7 +102,8 @@ class TexturePool {
     JoinBackoff backoff_[3];
 public:
     int pin_rc=-1,main_core=-1;
-    unsigned serial_batches=0,slow_joins=0;
+    int render_tid=-1,render_pin_rc=-1;
+    unsigned render_pins=0,serial_batches=0,slow_joins=0;
     uint64_t max_join_us=0;
     unsigned mask=0,dispatches=0;
     uint64_t wait_us=0;
@@ -120,6 +121,13 @@ public:
             if(core==main_cpu)continue;
             if(workers_[count_].start(core)){mask|=1u<<core;++count_;}
         }
+    }
+    void bind_render_caller(){
+        const auto tid=sceKernelGetThreadId();
+        if(tid==render_tid||main_core<0)return;
+        render_tid=tid;
+        render_pin_rc=sceKernelChangeThreadCpuAffinityMask(tid,SCE_KERNEL_CPU_MASK_USER_0<<main_core);
+        ++render_pins;
     }
     void stop(){
         while(count_)workers_[--count_].close();

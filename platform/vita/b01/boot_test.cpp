@@ -6,6 +6,7 @@
 #include <unistd.h>
 #include "boot_present.h"
 #include "boot_parallel.h"
+#include "boot_matrix.h"
 #include "kernel/crypto.h"
 #include <cstdlib>
 #include <cassert>
@@ -25,6 +26,26 @@ void x86_icall(X86Context& ctx,uint8_t* base,uint32_t fn){
     ++calls;ctx.eax=0;
 }
 int main(){
+    {
+        std::vector<uint8_t*> pages(1u<<20);
+        std::array<uint8_t,4096> memory{};
+        pages[1]=memory.data();
+        vita_guest::PageTable table{pages.data()};
+        X86Context ctx{};ctx.esp=0x1000;ctx.cf=1;
+        const uint32_t args[4]={0,0x1300,0x1100,0x1200};
+        std::memcpy(memory.data(),args,16);
+        float lhs[16]={1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16};
+        float rhs[16]={1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1};
+        std::memcpy(memory.data()+0x100,lhs,64);
+        std::memcpy(memory.data()+0x200,rhs,64);
+        assert(fast_matrix(ctx,reinterpret_cast<uint8_t*>(&table)));
+        assert(!std::memcmp(memory.data()+0x300,lhs,64));
+        assert(ctx.esp==0x1004&&ctx.eax==0x1300&&ctx.ecx==0x1100&&ctx.edx==0x1200&&ctx.cf==1);
+        ctx.esp=0x1000;
+        const uint32_t bad=0x1204;std::memcpy(memory.data()+4,&bad,4);
+        assert(!fast_matrix(ctx,reinterpret_cast<uint8_t*>(&table)));
+    }
+
     {
         SkyStrip sky;
         float m[16]{};m[11]=.1f;
