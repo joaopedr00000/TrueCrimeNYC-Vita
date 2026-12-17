@@ -360,10 +360,12 @@ public:
             if(size>ui-linear_){++dropped;return;}
             auto* data=reinterpret_cast<uint32_t*>(arena_+geometry+linear_);
             const unsigned step=t.fmt==12?8:16;
-            for(unsigned y=0;y<t.h;++y)for(unsigned x=0;x<t.w;++x){
-                const auto* block=t.src+(y/4)*t.pitch+(x/4)*step;
-                data[y*stride+x]=InlineFx::premultiply(Texture::block(block,t.fmt,4*(y&3)+(x&3)));
-            }
+            pool.split(size,t.h,[&](unsigned begin,unsigned end){
+                for(unsigned y=begin;y<end;++y)for(unsigned x=0;x<t.w;++x){
+                    const auto* block=t.src+(y/4)*t.pitch+(x/4)*step;
+                    data[y*stride+x]=InlineFx::premultiply(Texture::block(block,t.fmt,4*(y&3)+(x&3)));
+                }
+            });
             fx_src_=nullptr;
             if(sceGxmTextureInitLinear(&fx_tex_.gxm_tex,data,SCE_GXM_TEXTURE_FORMAT_A8B8G8R8,t.w,t.h,1)<0){++dropped;return;}
             sceGxmTextureSetMagFilter(&fx_tex_.gxm_tex,SCE_GXM_TEXTURE_FILTER_LINEAR);

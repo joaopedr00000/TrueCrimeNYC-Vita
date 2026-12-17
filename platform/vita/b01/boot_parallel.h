@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 #include <atomic>
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <cstring>
@@ -30,7 +31,7 @@ struct JoinBackoff {
     bool available(){if(!remaining)return true;--remaining;return false;}
     void observe(uint64_t us){
         if(us>worst)worst=us;
-        if(us>1500){++slow;remaining=128;}
+        if(us>1500){++slow;remaining=16;}
     }
 };
 struct WorkClaims {
@@ -103,11 +104,14 @@ class TexturePool {
     } workers_[3];
     unsigned count_=0;
     JoinBackoff backoff_[3];
+    bool overlapping_=false;
 public:
     int pin_rc=-1,main_core=-1;
     int render_tid=-1,render_pin_rc=-1;
     unsigned render_pins=0,serial_batches=0,slow_joins=0;
     uint64_t max_join_us=0;
+    unsigned overlap_batches=0,overlap_fallbacks=0,nested_serial=0;
+    uint64_t overlap_foreground_us=0,overlap_tail_us=0;
     unsigned mask=0,dispatches=0;
     uint64_t wait_us=0;
     unsigned jobs(int core)const{
@@ -140,7 +144,57 @@ public:
         while(count_)workers_[--count_].close();
         mask=0;
     }
+    // Workers execute a shared, atomic-claim job while the caller submits
+    // the previous immutable batch. The caller joins and steals unfinished
+    // chunks before either borrowed buffer can be reused. No worker uses GXM.
+    template<class Prepare,class Foreground>
+    void overlap(unsigned bytes,unsigned tasks,Prepare& prepare,Foreground foreground){
+        if(overlapping_||!tasks){++overlap_fallbacks;foreground();prepare();return;}
+        unsigned selected[3],n=0,active=0;
+        const int current=sceKernelGetCpuId();
+        for(unsigned j=0;j<count_;++j){
+            if(!backoff_[j].available()||workers_[j].requested==current)continue;
+            if(n<3)selected[n++]=j;
+        }
+        // Unlike split(), all helpers may run while the caller does GXM.
+        // The system core participates only in sufficiently large groups.
+        overlapping_=true;
+        for(unsigned i=0;i<n;++i){
+            auto& w=workers_[selected[i]];
+            if(w.requested==3&&bytes<262144)continue;
+            w.first=0;w.last=tasks;w.context=&prepare;
+            w.call=[](void* p,unsigned,unsigned){(*static_cast<Prepare*>(p))();};
+            w.ready.store(true,std::memory_order_release);
+            if(sceKernelSignalSema(w.wake,1)>=0)active|=1u<<i;
+            else w.ready.store(false,std::memory_order_release);
+        }
+        if(active)++overlap_batches;else ++overlap_fallbacks;
+        const auto start=std::chrono::steady_clock::now();
+        auto finish=[&](){
+            const auto tail=std::chrono::steady_clock::now();
+            overlap_foreground_us+=std::chrono::duration_cast<std::chrono::microseconds>(tail-start).count();
+            // Help with remaining chunks rather than just sleeping.
+            prepare();
+            for(unsigned i=0;i<n;++i)if(active&(1u<<i)){
+                const auto j=selected[i];auto& w=workers_[j];
+                const auto before=std::chrono::steady_clock::now();
+                while(sceKernelWaitSema(w.done,1,nullptr)<0)sceKernelDelayThread(50);
+                while(w.ready.load(std::memory_order_acquire))sceKernelDelayThread(1);
+                const auto us=uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-before).count());
+                backoff_[j].observe(us);if(us>1500)++slow_joins;
+                if(us>max_join_us)max_join_us=us;
+                ++w.jobs;
+            }
+            overlap_tail_us+=std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-tail).count();
+            overlapping_=false;
+        };
+        try{foreground();}catch(...){finish();throw;}
+        finish();
+    }
     template<class F> void split(unsigned bytes,unsigned rows,F f,unsigned helper_limit=3,bool user_only=false){
+        // A foreground texture upload cannot overwrite a worker callback
+        // while that worker is preparing the next geometry batch.
+        if(overlapping_){++nested_serial;f(0,rows);return;}
         // Caller affinity can differ when the serialized guest switches threads.
         unsigned selected[3],available=0;
         const int current=sceKernelGetCpuId();
