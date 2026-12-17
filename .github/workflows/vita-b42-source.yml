@@ -12,7 +12,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 07fe42257137feb6c7893c048fc2fa6d1f016dc1
+          ref: eb1ff1ed7ba62607e5b184b9f3c62a1913e5da6a
       - run: git archive --format=tar.gz HEAD platform/vita/b01 sdk/runtime config sdk/xdk LICENSE > /tmp/tcnyc-b45-source.tar.gz
       - uses: actions/upload-artifact@v4
         with:

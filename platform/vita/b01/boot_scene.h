@@ -179,7 +179,7 @@ public:
         return {p,skin,n,stride,animated};
     }
     template<class Texture>
-    void arrays(vita_guest::PageTable& pages,uint32_t value,const Texture& tex,const Point* prepared=nullptr){
+    void arrays(vita_guest::PageTable& pages,uint32_t value,const Texture& tex,[[maybe_unused]] const Point* prepared=nullptr){
         const auto s=source(pages,value);
         if(!s.p||!tex.src||!tex.world()){run_=0;return;}
         const auto* p=s.p;const auto* skin=s.skin;
