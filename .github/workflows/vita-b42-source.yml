@@ -1,4 +1,4 @@
-name: B42 offline source export
+name: B44 offline source export
 on:
   push:
     branches: ['vita/b01-memory-probe']
@@ -12,10 +12,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 388d551972b6e3dd761374712d4c874c3282a373
-      - run: git archive --format=tar.gz HEAD platform/vita/b01 sdk/runtime config sdk/xdk LICENSE > /tmp/tcnyc-b42-source.tar.gz
+          ref: f304d78815bc6a2dbb31fd8c6b610d1c405e9ab0
+      - run: git archive --format=tar.gz HEAD platform/vita/b01 sdk/runtime config sdk/xdk LICENSE > /tmp/tcnyc-b44-source.tar.gz
       - uses: actions/upload-artifact@v4
         with:
-          name: tcnyc-b42-source
-          path: /tmp/tcnyc-b42-source.tar.gz
+          name: tcnyc-b44-source
+          path: /tmp/tcnyc-b44-source.tar.gz
           retention-days: 1
