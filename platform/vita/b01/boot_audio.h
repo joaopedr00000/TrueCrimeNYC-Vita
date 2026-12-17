@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -71,7 +72,7 @@ class BootAudio {
     int port_=-1;
     std::atomic<bool> quit_{false};
     std::atomic<int> output_error_{0};
-    std::atomic<unsigned> buffers_{0};
+    std::atomic<unsigned> buffers_{0},mix_us_{0},mix_calls_{0};
     static int output(SceSize n,void* arg){
         BootAudio* self=nullptr;
         if(n!=sizeof self)return -1;
@@ -81,7 +82,11 @@ class BootAudio {
         bool active=false;
         while(!self->quit_.load()){
             auto* dst=stereo[slot];
-            if(!self->mix(dst,frames)){
+            const auto begin=std::chrono::steady_clock::now();
+            const bool mixed=self->mix(dst,frames);
+            self->mix_us_.fetch_add(unsigned(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-begin).count()),std::memory_order_relaxed);
+            ++self->mix_calls_;
+            if(!mixed){
                 if(active)sceAudioOutOutput(self->port_,nullptr);
                 active=false;sceKernelDelayThread(5000);continue;
             }
@@ -185,6 +190,8 @@ public:
         std::fprintf(log,"[build=B40] audio_bank=%u audio_port=%d audio_thread=%d audio_loaded=%u audio_create=%08x audio_start=%08x\n",
                      count_,port_,thread_,loaded,unsigned(create_rc),unsigned(start_rc));
     }
+    unsigned mix_us()const{return mix_us_.load();}
+    unsigned mix_calls()const{return mix_calls_.load();}
     void report(FILE* log)const{
         std::fprintf(log,"[build=B40] audio_events=%u audio_played=%u audio_buffers=%u audio_dropped=%u audio_error=%08x\n",
            head_.load(),played_.load(),buffers_.load(),rejected_,unsigned(output_error_.load()));
