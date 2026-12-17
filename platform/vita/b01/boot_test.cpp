@@ -1,3 +1,4 @@
+#include "boot_texture_cache.h"
 // SPDX-License-Identifier: MIT
 // Synthetic test. Requires no guest executable or external data.
 #include "boot_dispatch.h"
@@ -26,6 +27,16 @@ void x86_icall(X86Context& ctx,uint8_t* base,uint32_t fn){
     ++calls;ctx.eax=0;
 }
 int main(){
+    {
+        std::array<bool,TextureCachePolicy::sets> used{};
+        unsigned distinct=0;
+        for(unsigned i=0;i<4096;++i){
+            const unsigned pos=TextureCachePolicy::set(i*64u);
+            assert(pos%TextureCachePolicy::ways==0&&pos<TextureCachePolicy::entries);
+            if(!used[pos/TextureCachePolicy::ways]){used[pos/TextureCachePolicy::ways]=true;++distinct;}
+        }
+        assert(distinct>450);
+    }
     {
         SkinPalette palette;
         std::array<float,768> constants{};

@@ -5,6 +5,7 @@
 #include "boot_mesh.h"
 #include "boot_effects.h"
 #include "boot_parallel.h"
+#include "boot_texture_cache.h"
 #include <chrono>
 #include <algorithm>
 #include <array>
@@ -30,7 +31,7 @@ class NativeScene {
         uint32_t tag=0;
         SceGxmTexture image{};
     };
-    std::array<Entry,4096> cache_{};
+    std::array<Entry,TextureCachePolicy::entries> cache_{};
     struct Batch {
         Vertex* vertices;
         unsigned n;
@@ -65,10 +66,11 @@ class NativeScene {
         // Guest allocations are often page aligned. Mix high bits before
         // selecting a set so neighbouring pages do not evict one another.
         const uint32_t key=uint32_t(uintptr_t(t.src)>>6)^uint32_t(uintptr_t(t.palette)>>6)^t.fmt;
-        Entry* set=&cache_[((key*2654435761u)>>22)*4];
+        Entry* set=&cache_[TextureCachePolicy::set(key)];
         Entry* slot=set;
         bool same=false;
-        for(unsigned i=0;i<4;++i){
+        for(unsigned i=0;i<TextureCachePolicy::ways;++i){
+            ++cache_probes;
             auto& candidate=set[i];
             if(!candidate.src){slot=&candidate;break;}
             if(candidate.src==t.src&&candidate.palette==t.palette&&candidate.fmt==t.fmt&&
@@ -151,6 +153,7 @@ class NativeScene {
         sceGxmTextureSetMagFilter(&dst,SCE_GXM_TEXTURE_FILTER_LINEAR);
         sceGxmTextureSetMinFilter(&dst,SCE_GXM_TEXTURE_FILTER_LINEAR);
         ++uploads;
+        if(!same&&e.src)++cache_evictions;
         e={t.src,t.palette,t.fmt,t.w,t.h,t.pitch,frame_,tag,dst};
         return true;
     }
@@ -205,7 +208,7 @@ public:
     TexturePool pool;
     float projection_x=VitaViewport::projection(1.f);
     unsigned calls=0,dropped=0,hits=0,uploads=0,effects=0,merged=0;
-    unsigned descriptor_reuses=0,transform_reuses=0;
+    unsigned descriptor_reuses=0,transform_reuses=0,cache_probes=0,cache_evictions=0;
     uint64_t fence_us=0;
     bool can_reuse()const{return cached_;}
     unsigned capacity()const{return active()?geometry+ui+textures:0;}
