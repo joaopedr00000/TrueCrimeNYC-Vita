@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 #include "cpu/x86_ops.h"
+#include "cpu/vita_profile.h"
 #include "boot_files.h"
 #include "boot_status.h"
 #include "boot_dispatch.h"
@@ -59,6 +60,7 @@ class BootThreads {
     std::vector<uint8_t> backing_;
     uint8_t* base_=nullptr; FILE* log_=nullptr;
     std::atomic_flag gate_=ATOMIC_FLAG_INIT;
+    std::atomic<uint32_t> gate_waits_{0},gate_wait_us_{0};
     std::atomic<bool> stopping_{false};
     struct Timer {uint32_t address=0,dpc=0,period_ms=0;uint64_t due_us=0;bool armed=false;};
     std::array<Timer,64> timers_{};
@@ -262,7 +264,13 @@ class BootThreads {
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
 #endif
     }
-    void lock(){while(gate_.test_and_set(std::memory_order_acquire))sleep_tick();}
+    void lock(){
+        if(!gate_.test_and_set(std::memory_order_acquire))return;
+        const auto begin=now_us();
+        ++gate_waits_;
+        do{sleep_tick();}while(gate_.test_and_set(std::memory_order_acquire));
+        gate_wait_us_.fetch_add(uint32_t(now_us()-begin),std::memory_order_relaxed);
+    }
     void unlock(){gate_.clear(std::memory_order_release);}
     void write(uint32_t a,uint32_t v){std::memcpy(x86_guest_span(base_,a,4),&v,4);}
     uint32_t read(uint32_t a){uint32_t v;std::memcpy(&v,x86_guest_span(base_,a,4),4);return v;}
@@ -334,7 +342,9 @@ class BootThreads {
             return dos;
     }
     void yield_guest(){
+        const auto saved=tcnyc::profile::suspend();
         unlock();sleep_tick();lock();
+        tcnyc::profile::resume(saved);
         if(stopping_.load())throw ThreadExit{0xc0000120u};
     }
     uint64_t deadline(uint32_t addr){
@@ -368,6 +378,8 @@ public:
         if(n&&reads_<=48){std::fprintf(log_,"[build=B40] apc_delivered count=%u owner=%08x\n",n,ctx.fs_base);checkpoint();}
         return n;
     }
+    unsigned gate_waits()const{return gate_waits_.load();}
+    unsigned gate_wait_us()const{return gate_wait_us_.load();}
     uint32_t allocate_contiguous(uint32_t n){return alloc_contiguous(n,0,0xffffffffu,4096);}
     void set_game_path(const char* path){files_.root_from_xbe(path);files_.mount_partitions();}
     bool init(uint8_t* base,FILE* log,X86Context& ctx,uint32_t initial_top,uint32_t initial_stack){

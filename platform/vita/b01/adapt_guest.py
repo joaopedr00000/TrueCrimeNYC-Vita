@@ -25,10 +25,17 @@ def adapt(text):
                 or any(m.group(1) not in ("uint8_t", "uint32_t") for m in matches)):
             raise ValueError("Unreviewed bulk pointer expression: " + line[:200])
     return text
+FUNCTION = re.compile(r"(?m)^(\s*X86_FUNC\(__imp__sub_([0-9A-Fa-f]{8})\)\s*\{)")
+def instrument(text):
+    text, count = FUNCTION.subn(lambda m: m.group(1) + "\n    tcnyc::profile::Scope tcnyc_profile_scope(0x" + m.group(2) + "u);", text)
+    if not count:
+        raise ValueError("No generated function definitions found in partition")
+    return '#include "cpu/vita_profile.h"\n' + text, count
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("source", type=pathlib.Path)
     p.add_argument("output", type=pathlib.Path)
+    p.add_argument("--profile", action="store_true", help="instrument direct and indirect guest functions for a private diagnostic build")
     args = p.parse_args()
     source, output = args.source.resolve(), args.output.resolve()
     repo = next((p for p in pathlib.Path(__file__).resolve().parents
@@ -40,9 +47,18 @@ def main():
     if not all(f.is_file() for f in files):
         p.error("missing generated partition/header")
     output.mkdir(parents=True, exist_ok=False)
+    total = 0
     for f in files:
         text = f.read_text()
-        (output / f.name).write_text(adapt(text) if f in partitions else text)
+        if f in partitions:
+            text = adapt(text)
+            if args.profile:
+                text, count = instrument(text)
+                total += count
+        (output / f.name).write_text(text)
+    if args.profile:
+        (output / "guest_profile.enabled").write_text(str(total) + "\n")
+        print(f"Profile scopes inserted: {total}")
     print("64 partitions adapted to the opt-in segmented ABI; no game link or runtime validation yet.")
 if __name__ == "__main__":
     main()
