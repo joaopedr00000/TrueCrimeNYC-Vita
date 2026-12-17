@@ -339,6 +339,9 @@ int main(){
         0x81b00,0x2000,0x02210b29,0x41b20,0x3000,0x417fc,6,0x41810,0x02000000};
     assert(renderer.decode(ram,4,4,0,actor,std::size(actor)));
     assert(renderer.skinned()==3&&renderer.pixels()[0]==green);
+    const uint32_t grouped[]={0x417fc,6,0x40081810,0x02000000,0x02000000};
+    assert(renderer.decode(ram,4,4,0,grouped,std::size(grouped)));
+    assert(renderer.skinned()==6&&renderer.pixels()[0]==green);
     const uint32_t additive[]={0x40304,1,0x40348,1,0x417fc,6,0x41810,0x02000000};
     assert(renderer.decode(ram,4,4,0,additive,std::size(additive)));
     assert(renderer.skinned()==0&&renderer.pixels()[0]==0xff000000);

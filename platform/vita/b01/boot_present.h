@@ -248,14 +248,10 @@ class BootPresenter {
         verts_=saved;color_=saved_color;texcoord_=saved_uv;
         return true;
     }
-    void method(vita_guest::PageTable& pages,uint32_t m,uint32_t val){
-        if(m>=0x1760&&m<=0x179c)fx_.state(m,val);
-        switch(m){
-        case 0x1720:case 0x172c:case 0x1730:case 0x176c:case 0x1770:case 0x1760:case 0x1e9c:case 0x1ea4:scene_.state(m,val);break;
-        case 0x1810:
+    void world_arrays(vita_guest::PageTable& pages,const uint32_t* values,unsigned count){
             if(!reuse_&&target_==back_&&primitive_==6&&enabled_){
                 // Do not replace additive lighting with its black RGB background.
-                if(blending_&&blend_dst_==1){scene_.reset_strip();break;}
+                if(blending_&&blend_dst_==1){scene_.reset_strip();return;}
                 if(!world_binding_checked_){
                     world_binding_checked_=true;
                     if(!world_binding_.bind(pages,offset_,format_,size_,stride_,palette_))world_binding_.src=nullptr;
@@ -265,12 +261,17 @@ class BootPresenter {
                     // NV097 ONE,ZERO replaces the destination even with blend enabled.
                     // Preserve alpha for cutouts and source-alpha passes.
                     scene_.opaque=!alpha_test_&&(!blending_||(blend_src_==1&&blend_dst_==0));
-                    scene_.arrays(pages,val,tex);pending_=true;
+                    scene_.arrays_group(pages,values,count,tex);pending_=true;
                 }else{
                     scene_.reset_strip();
                 }
             }
-            break;
+    }
+    void method(vita_guest::PageTable& pages,uint32_t m,uint32_t val){
+        if(m>=0x1760&&m<=0x179c)fx_.state(m,val);
+        switch(m){
+        case 0x1720:case 0x172c:case 0x1730:case 0x176c:case 0x1770:case 0x1760:case 0x1e9c:case 0x1ea4:scene_.state(m,val);break;
+        case 0x1810:world_arrays(pages,&val,1);break;
         case 0x210:
             target_=val;
             if(val&&val!=back_&&targets_used_<targets_.size()&&
@@ -369,6 +370,9 @@ public:
     NativeScene& native(){return scene_.native;}
     unsigned skin_batches()const{return scene_.skin_batches;}
     unsigned parallel_skin_vertices()const{return scene_.skin_vertices;}
+    unsigned grouped_skin_batches()const{return scene_.group_batches;}
+    unsigned grouped_skin_packets()const{return scene_.group_packets;}
+    unsigned grouped_skin_vertices()const{return scene_.group_vertices;}
 #endif
     unsigned skinned()const{return reuse_?0:scene_.skinned;}
     unsigned triangles()const{return reuse_?0:scene_.triangles;}
@@ -433,6 +437,7 @@ public:
 #endif
             if(m==0xb80)scene_.constants(words+i,n);
             else if(m==0xb00)scene_.program(words+i,n);
+            else if(m==0x1810&&!step)world_arrays(pages,words+i,n);
             else if(m==0x1818&&inline_hud(pages,words+i,n)){}
 #ifdef TCNYC_USE_GXM
             else if(m==0x1818&&native().active()&&front_end&&!reuse_&&target_==back_&&

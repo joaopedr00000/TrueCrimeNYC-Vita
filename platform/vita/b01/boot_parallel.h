@@ -54,6 +54,7 @@ class TexturePool {
         void (*call)(void*,unsigned,unsigned)=nullptr;
         void* context=nullptr;
         unsigned first=0,last=0,jobs=0;
+        uint64_t active_us=0;
         static int run(SceSize size,void* arg){
             Worker* self=nullptr;
             if(size!=sizeof self)return -1;
@@ -65,7 +66,9 @@ class TexturePool {
                 if(sceKernelWaitSema(w.wake,1,nullptr)<0)return -1;
                 if(!w.ready.load(std::memory_order_acquire))return -1;
                 if(!w.call)return 0;
+                const auto begin=std::chrono::steady_clock::now();
                 w.call(w.context,w.first,w.last);
+                w.active_us+=std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-begin).count();
                 w.ready.store(false,std::memory_order_release);
                 sceKernelSignalSema(w.done,1);
             }
@@ -109,6 +112,10 @@ public:
     uint64_t wait_us=0;
     unsigned jobs(int core)const{
         for(unsigned i=0;i<count_;++i)if(workers_[i].requested==core)return workers_[i].jobs;
+        return 0;
+    }
+    uint64_t work_us(int core)const{
+        for(unsigned i=0;i<count_;++i)if(workers_[i].requested==core)return workers_[i].active_us;
         return 0;
     }
     void start(){
