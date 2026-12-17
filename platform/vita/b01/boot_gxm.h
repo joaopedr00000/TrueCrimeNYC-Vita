@@ -38,6 +38,9 @@ class NativeScene {
         SceGxmTexture image;
     };
     Batch pending_{};
+    struct LastWorld {const uint8_t* src=nullptr;const uint8_t* palette=nullptr;unsigned fmt=0,w=0,h=0,pitch=0;bool opaque=false;SceGxmTexture image{};} last_world_;
+    float last_matrix_[16]{},last_transform_[16]{},last_projection_=0;
+    bool transform_valid_=false;
     bool pending_write_=false;
     void submit(){
         if(!pending_.n)return;
@@ -202,6 +205,7 @@ public:
     TexturePool pool;
     float projection_x=VitaViewport::projection(1.f);
     unsigned calls=0,dropped=0,hits=0,uploads=0,effects=0,merged=0;
+    unsigned descriptor_reuses=0,transform_reuses=0;
     uint64_t fence_us=0;
     bool can_reuse()const{return cached_;}
     unsigned capacity()const{return active()?geometry+ui+textures:0;}
@@ -240,6 +244,7 @@ public:
         fence_us=hits=uploads=effects=0;fx_src_=nullptr;
         fence();
         ++frame_;calls=dropped=linear_=vb_=merged=0;
+        last_world_.src=nullptr;transform_valid_=false;descriptor_reuses=transform_reuses=0;
         record_=city_&&record&&!reuse;
         world_=false;
         if(!reuse){
@@ -262,6 +267,11 @@ public:
         if(n<3)return;
         if(n>(geometry-vb_)/sizeof(Vertex)){++dropped;return;}
         Batch b{};b.n=n;
+        const bool identical=last_world_.src==t.src&&last_world_.palette==t.palette&&
+            last_world_.fmt==t.fmt&&last_world_.w==t.w&&last_world_.h==t.h&&
+            last_world_.pitch==t.pitch&&last_world_.opaque==opaque;
+        if(identical){b.image=last_world_.image;++hits;++descriptor_reuses;}
+        else {
         if(!upload(t,b.image)){++dropped;return;}
         // Override only this draw's descriptor. The same image can appear
         // again with alpha testing or blending enabled later in the frame.
@@ -272,13 +282,21 @@ public:
                                         SCE_GXM_TEXTURE_FORMAT_X8U8U8U8_1RGB;
             sceGxmTextureSetFormat(&b.image,format);
         }
+        last_world_={t.src,t.palette,t.fmt,t.w,t.h,t.pitch,opaque,b.image};
+        }
         // Preserve vertical FOV and extend horizontal FOV. Xbox uses
         // reverse depth, while this target clears to 1 and tests LESS_EQUAL.
-        for(unsigned i=0;i<4;++i){
-            b.transform[i*4]=m[i]*projection_x;
-            b.transform[i*4+1]=m[i+4];
-            b.transform[i*4+2]=m[i+12]-m[i+8];
-            b.transform[i*4+3]=m[i+12];
+        if(transform_valid_&&last_projection_==projection_x&&!std::memcmp(last_matrix_,m,64)){
+            std::memcpy(b.transform,last_transform_,64);++transform_reuses;
+        }else{
+            for(unsigned i=0;i<4;++i){
+                b.transform[i*4]=m[i]*projection_x;
+                b.transform[i*4+1]=m[i+4];
+                b.transform[i*4+2]=m[i+12]-m[i+8];
+                b.transform[i*4+3]=m[i+12];
+            }
+            std::memcpy(last_matrix_,m,64);std::memcpy(last_transform_,b.transform,64);
+            last_projection_=projection_x;transform_valid_=true;
         }
         const unsigned gap=StripJoin::padding(pending_.n);
         const bool join=pending_.n&&pending_write_==write&&pending_.n+n+gap<=8192&&
@@ -304,6 +322,7 @@ public:
         world_=true;
     }
     void sky(const SkyStrip& dome,const float* m){
+        last_world_.src=nullptr;
         if(!record_||!dome.valid(m))return;
         submit();
         static_assert(sizeof(SkyStrip::Vertex)==sizeof(vita2d_color_vertex));
@@ -322,6 +341,7 @@ public:
         ++calls;++effects;
     }
     void wash(unsigned c){
+        last_world_.src=nullptr;
         submit();
         if(vita2d_pool_free_space()<256){++dropped;return;}
         // Draw into the city target, before the HUD. Keep the world depth.
@@ -332,6 +352,7 @@ public:
     }
     template<class Texture>
     void particles(const Texture& t,const float* m,const uint32_t* words,unsigned count){
+        last_world_.src=nullptr;
         submit();
         if(!record_||!t.blocks||!count||count%24||count>2047)return;
         if(t.src!=fx_src_||t.w!=fx_w_||t.h!=fx_h_||t.fmt!=fx_fmt_){
@@ -383,6 +404,7 @@ public:
     }
     template<class Texture,class Vertices>
     void overlay(const Texture& t,const Vertices& v,unsigned color,unsigned w,unsigned h,bool city){
+        last_world_.src=nullptr;
         submit();
         if(!(color>>24))return;
         if(vita2d_pool_free_space()<256){++dropped;return;}
