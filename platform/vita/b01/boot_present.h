@@ -358,10 +358,10 @@ public:
              inline_reject_depth=0,inline_reject_format=0,inline_reject_coords=0;
     unsigned last_inline_words=0,last_inline_pos=0,last_inline_uv=0,last_inline_color=0;
     unsigned ui_rect_reordered=0,ui_reject_rotated=0,ui_reject_target=0,ui_reject_texture=0,ui_reject_surface=0,last_ui_format=0;
+    bool front_end=true;
     static uint32_t abgr(uint32_t c){return 0xff000000u|((c&255)<<16)|(c&0xff00)|((c>>16)&255);}
 #ifdef TCNYC_USE_GXM
     NativeScene& native(){return scene_.native;}
-    bool front_end=true;
     unsigned skin_batches()const{return scene_.skin_batches;}
     unsigned parallel_skin_vertices()const{return scene_.skin_vertices;}
 #endif

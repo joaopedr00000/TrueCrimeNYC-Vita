@@ -375,8 +375,8 @@ bool flush_commands(uint8_t* base){
     if(used>gpu.scratch_bytes||used%4)stop("invalid_push_span",push,used);
     auto* words=reinterpret_cast<const uint32_t*>(x86_guest_span(base,gpu.scratch,used?used:4));
     const auto back=X86_MEM32(gpu.color[1]+4);
-#ifdef TCNYC_USE_GXM
     presenter.front_end=!threads->mission_started;
+#ifdef TCNYC_USE_GXM
     // NTSC renderer + kScaleX, same field as src/game/camera.cpp.
     if(auto* field=pages.span(0x36fe88,4)){
         float x;std::memcpy(&x,field,4);
