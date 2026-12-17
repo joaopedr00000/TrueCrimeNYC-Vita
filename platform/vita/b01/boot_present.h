@@ -142,6 +142,23 @@ class BootPresenter {
     uint32_t clip_x_=0,clip_y_=0,surface_fmt_=0,surface_pitch_=0,clear_x_=0,clear_y_=0,clear_color_=0,color_mask_=0x01010101;
     bool depth_test_=true;
     unsigned age_=0;
+    FILE* trace_file_=nullptr;
+    struct HudTraceKey {uint32_t target=0,texture=0,format=0,primitive=0,kind=0;};
+    std::array<HudTraceKey,128> trace_keys_{};
+    unsigned trace_used_=0;
+    void trace_ui(unsigned kind,unsigned value=0){
+        if(!trace_file_||front_end||trace_used_==trace_keys_.size())return;
+        const auto target=kind==2?offset_:target_;
+        // Deduplicate by target and state, not by frame or draw count.
+        const uint32_t tex=kind==1?0:offset_;
+        for(unsigned i=0;i<trace_used_;++i){
+            const auto& k=trace_keys_[i];
+            if(k.target==target&&k.texture==tex&&k.format==format_&&k.primitive==primitive_&&k.kind==kind)return;
+        }
+        trace_keys_[trace_used_++]={target,tex,format_,primitive_,kind};
+        std::fprintf(trace_file_,"[build=B46] hud_trace kind=%u target=%08x back=%08x tex=%08x fmt=%08x size=%08x stride=%08x clip=%08x,%08x surface=%08x pitch=%08x clear=%08x,%08x prim=%u depth=%u write=%u blend=%u/%x/%x pos=%x uv=%x color=%x value=%08x xy0=%g,%g xy2=%g,%g\n",
+            kind,target_,back_,offset_,format_,size_,stride_,clip_x_,clip_y_,surface_fmt_,surface_pitch_,clear_x_,clear_y_,primitive_,unsigned(depth_test_),unsigned(scene_.depth_write),unsigned(blending_),blend_src_,blend_dst_,fx_.format[0],fx_.format[2],fx_.format[3],value,double(verts_[0].x),double(verts_[0].y),double(verts_[2].x),double(verts_[2].y));
+    }
     // Bounds of the NV097 registers used by method(). Keep packets that
     // start outside a range but increment into it.
     static bool relevant(unsigned first,unsigned last){
@@ -173,6 +190,7 @@ class BootPresenter {
     }
     bool bind_ui(vita_guest::PageTable& pages,BootTexture& t){
         if(auto* s=hud_surfaces_.find(offset_)){
+            trace_ui(2);
             const unsigned fmt=(format_>>8)&255;
             ++s->samples;
             if(!s->valid||!s->quad_count||offset_==target_||
@@ -270,11 +288,11 @@ class BootPresenter {
     // Reject unknown formats and all 3D/clip-space packets.
     bool inline_hud(vita_guest::PageTable& pages,const uint32_t* p,unsigned n){
         ++inline_packets;
-        if(primitive_!=8){++inline_reject_primitive;return false;}
+        if(primitive_!=8&&primitive_!=6&&primitive_!=7){++inline_reject_primitive;return false;}
         if(target_!=back_){++inline_reject_target;if(auto* s=hud_surfaces_.track(target_))++s->inline_count;}
         if(scene_.depth_write){++inline_reject_depth;return false;}
         const auto stride=fx_.screen_stride(enabled_);
-        if(!stride||!n||n%(4*stride)){
+        if(!stride||!n||n%(4*stride)||(primitive_!=8&&n!=4*stride)){
             ++inline_reject_format;
             last_inline_words=n;last_inline_pos=fx_.format[0];
             last_inline_uv=fx_.format[2];last_inline_color=fx_.format[3];
@@ -285,6 +303,14 @@ class BootPresenter {
         if(!w||!h)return false;
         for(unsigned i=0;i<n;i+=4*stride)
             if(!fx_.screen_quad(p+i,stride,w,h)){++inline_reject_coords;return false;}
+        if(primitive_!=8){
+            std::array<Vertex,4> rect{};
+            for(unsigned j=0;j<4;++j){
+                const auto* q=p+j*stride;
+                rect[j]={real(q[0]),real(q[1]),enabled_?real(q[4]):0.f,enabled_?real(q[5]):0.f};
+            }
+            if(!normalize_rect(rect)){++inline_reject_coords;return false;}
+        }
         const auto saved=verts_;const auto saved_color=color_;const auto saved_uv=texcoord_;
         texcoord_=enabled_;
         for(unsigned i=0;i<n;i+=4*stride){
@@ -293,6 +319,7 @@ class BootPresenter {
                 const auto* q=p+i+j*stride;
                 verts_[j]={real(q[0]),real(q[1]),enabled_?real(q[4]):0.f,enabled_?real(q[5]):0.f};
             }
+            if(primitive_!=8)normalize_rect(verts_);
             const auto before=quads;
             quad(pages,true);
             inline_quads+=quads-before;
@@ -301,7 +328,7 @@ class BootPresenter {
         return true;
     }
     void world_arrays(vita_guest::PageTable& pages,const uint32_t* values,unsigned count){
-        if(target_!=back_){if(auto* s=hud_surfaces_.track(target_))s->world_count+=count;hud_surfaces_.invalidate(target_);return;}
+        if(target_!=back_){trace_ui(1,values[0]);if(auto* s=hud_surfaces_.track(target_))s->world_count+=count;hud_surfaces_.invalidate(target_);return;}
             if(!reuse_&&target_==back_&&primitive_==6&&enabled_){
                 // Do not replace additive lighting with its black RGB background.
                 if(blending_&&blend_dst_==1){scene_.reset_strip();return;}
@@ -335,6 +362,7 @@ class BootPresenter {
         case 0x1d98:clear_x_=val;break;
         case 0x1d9c:clear_y_=val;break;
         case 0x1d94:
+            if(target_!=back_)trace_ui(3,val);
             if(target_!=back_&&(val&0xf0)){
                 if(auto* s=hud_surfaces_.track(target_))
                     s->clear(clip_x_,clip_y_,surface_fmt_,surface_pitch_,clear_x_,clear_y_,val,clear_color_);
@@ -440,6 +468,7 @@ public:
     unsigned last_inline_words=0,last_inline_pos=0,last_inline_uv=0,last_inline_color=0;
     unsigned ui_rect_reordered=0,ui_reject_rotated=0,ui_reject_target=0,ui_reject_texture=0,ui_reject_surface=0,last_ui_format=0;
     bool front_end=true;
+    void set_trace(FILE* f){trace_file_=f;}
     const HudSurfaces& hud_surfaces()const{return hud_surfaces_;}
     static uint32_t abgr(uint32_t c){return 0xff000000u|((c&255)<<16)|(c&0xff00)|((c>>16)&255);}
 #ifdef TCNYC_USE_GXM

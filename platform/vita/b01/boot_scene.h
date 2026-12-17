@@ -6,6 +6,7 @@
 #include <cmath>
 #include <vector>
 #include "boot_mesh.h"
+#include "boot_skin.h"
 #include "boot_gxm.h"
 
 namespace tcnyc::vita {
@@ -19,6 +20,7 @@ class BootScene {
     unsigned run_=0;
     uint32_t vertex_=0,format_=0,constant_=0;
     std::array<float,192*4> constants_{};
+    SkinPalette skin_palette_;
     uint32_t indices_=0,weights_=0,index_fmt_=0,weight_fmt_=0;
     const float* matrix()const{return constants_.data()+188*4;}
     bool scale_uv_=false;
@@ -40,15 +42,15 @@ class BootScene {
         float xyz[3];std::memcpy(xyz,p,12);
         int16_t rows[4];std::memcpy(rows,skin,8);
         // ARL v3 indexes c[a0+96..98]. v4 is a normalized byte vector.
+        SkinVec accum{};
         for(int k=0;k<4;++k){
             if(!skin[8+k])continue;
             int row=96+rows[k];
             if(row<0||row>189)continue;
             const float w=skin[8+k]*(1.f/255.f);
-            const float* b=constants_.data()+row*4;
-            auto dot=[&](int j){return xyz[0]*b[j]+xyz[1]*b[j+1]+xyz[2]*b[j+2]+b[j+3];};
-            v.x+=w*dot(0);v.y+=w*dot(4);v.z+=w*dot(8);
+            accum=accum+w*skin_palette_.transform(unsigned(row),xyz);
         }
+        v.x=accum[0];v.y=accum[1];v.z=accum[2];
         return v;
     }
 #ifdef TCNYC_USE_GXM
@@ -158,7 +160,10 @@ public:
     void constants(const uint32_t* data,uint32_t count){
         const auto first=constant_;
         const auto end=std::min(192u*4,constant_+count);
-        if(first<end)std::memcpy(constants_.data()+first,data+(first-constant_),4*(end-first));
+        if(first<end&&std::memcmp(constants_.data()+first,data,4*(end-first))){
+            std::memcpy(constants_.data()+first,data,4*(end-first));
+            skin_palette_.update(constants_.data(),first,end);
+        }
         constant_+=count;
     }
     struct VertexSource {const uint8_t* p=nullptr;const uint8_t* skin=nullptr;unsigned n=0,stride=0;bool animated=false;};
