@@ -65,6 +65,16 @@ int main(){
     assert(!sfx.play(0)&&sfx.mix(samples,256)&&samples[0]==6000);
     assert(BootPad::axis(0)==-32768&&BootPad::axis(255)==32767);
     for(int i=117;i<=138;++i)assert(BootPad::axis(i)==0);
+    {
+        JoinBackoff b;assert(b.available());b.observe(100);assert(b.available());
+        b.observe(2000);assert(b.slow==1&&b.worst==2000);
+        for(unsigned i=0;i<128;++i)assert(!b.available());
+        assert(b.available());
+        struct V {float x,y,u,v;};
+        std::array<V,4> q{{{0,0,0,0},{10,0,1,0},{10,10,1,1},{0,10,0,1}}};
+        assert(normalize_rect(q)&&q[1].x==0&&q[1].y==10&&q[1].v==1&&q[3].u==1);
+        q[2].x=9;assert(!normalize_rect(q));
+    }
     for(unsigned n:{1u,31u,32u,33u,128u,255u,256u}){
         WorkClaims claims(n,32);
         unsigned first,last,covered=0;

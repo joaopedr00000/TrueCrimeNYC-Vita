@@ -55,6 +55,23 @@ struct SkyStrip {
     }
 };
 
+// Accept a different submission order only if the four corners form an
+// exact rectangle. Preserve each vertex's UV; never reinterpret 3D quads.
+template<class Vertices> bool normalize_rect(Vertices& v){
+    const float l=std::min({v[0].x,v[1].x,v[2].x,v[3].x}),r=std::max({v[0].x,v[1].x,v[2].x,v[3].x});
+    const float t=std::min({v[0].y,v[1].y,v[2].y,v[3].y}),b=std::max({v[0].y,v[1].y,v[2].y,v[3].y});
+    if(!(r>l&&b>t))return false;
+    Vertices ordered=v;
+    unsigned seen=0;
+    for(const auto& p:v){
+        if((p.x!=l&&p.x!=r)||(p.y!=t&&p.y!=b))return false;
+        const unsigned i=p.x==l?(p.y==t?0:1):(p.y==b?2:3);
+        if(seen&(1u<<i))return false;
+        seen|=1u<<i;ordered[i]=p;
+    }
+    if(seen!=15)return false;
+    v=ordered;return true;
+}
 struct InlineFx {
     uint32_t format[16]{};
     void state(unsigned m,unsigned v){format[(m-0x1760)/4]=v&255;}

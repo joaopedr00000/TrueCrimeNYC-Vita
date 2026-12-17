@@ -170,8 +170,11 @@ class BootPresenter {
         const auto &a=verts_[0],&b=verts_[1],&c=verts_[2],&d=verts_[3];
         for(auto v:verts_)for(float f:{v.x,v.y,v.u,v.v})
             if(!std::isfinite(f)||std::abs(f)>16384){++skipped;return;}
+        // The HUD may submit TL,TR,BR,BL instead of TL,BL,BR,TR.
+        // Fix axis-aligned permutations without reopening arbitrary 3D quads.
         const bool rotated=a.x!=b.x||c.x!=d.x||a.y!=d.y||b.y!=c.y;
-        if(rotated){
+        if(rotated&&!front_end&&normalize_rect(verts_))++ui_rect_reordered;
+        else if(rotated){
 #ifdef TCNYC_USE_GXM
             // The textured GXM path uses all four corners. The software
             // sampler and solid fill only support axis-aligned rectangles.
@@ -354,7 +357,7 @@ public:
     unsigned inline_packets=0,inline_reject_primitive=0,inline_reject_target=0,
              inline_reject_depth=0,inline_reject_format=0,inline_reject_coords=0;
     unsigned last_inline_words=0,last_inline_pos=0,last_inline_uv=0,last_inline_color=0;
-    unsigned ui_reject_rotated=0,ui_reject_target=0,ui_reject_texture=0,ui_reject_surface=0,last_ui_format=0;
+    unsigned ui_rect_reordered=0,ui_reject_rotated=0,ui_reject_target=0,ui_reject_texture=0,ui_reject_surface=0,last_ui_format=0;
     static uint32_t abgr(uint32_t c){return 0xff000000u|((c&255)<<16)|(c&0xff00)|((c>>16)&255);}
 #ifdef TCNYC_USE_GXM
     NativeScene& native(){return scene_.native;}

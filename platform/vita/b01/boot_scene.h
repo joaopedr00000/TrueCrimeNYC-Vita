@@ -184,15 +184,15 @@ public:
             std::array<Point,256> skin_points;
             const Point* cached=animated?nullptr:native.mesh.get(p,n,uv_scale(),
                 [this](const uint8_t* src){return unpack(src,nullptr);});
-            if(animated&&n>=128){
+            if(animated&&n>=224){
                 // Skin weights vary widely; use a shared claim queue rather than
                 // letting the slowest equal-size slice dictate the join time.
-                WorkClaims claims(n,32);
+                WorkClaims claims(n,64);
                 native.pool.split(n*1024u,n,[&](unsigned,unsigned){
                     unsigned first,last;
                     while(claims.claim(first,last))
                         for(unsigned j=first;j<last;++j)skin_points[j]=unpack(p+j*stride,skin+12*j);
-                });
+                },1,true);
                 cached=skin_points.data();++skin_batches;skin_vertices+=n;
             }
             auto decode_point=[&](unsigned i){

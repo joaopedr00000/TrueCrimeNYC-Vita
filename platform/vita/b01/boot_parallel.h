@@ -24,6 +24,15 @@ struct TextureRanges {
     }
 };
 // Claim disjoint blocks; relaxed ordering is sufficient for the counter.
+struct JoinBackoff {
+    unsigned remaining=0,slow=0;
+    uint64_t worst=0;
+    bool available(){if(!remaining)return true;--remaining;return false;}
+    void observe(uint64_t us){
+        if(us>worst)worst=us;
+        if(us>1500){++slow;remaining=128;}
+    }
+};
 struct WorkClaims {
     std::atomic<unsigned> next{0};
     unsigned count,chunk;
@@ -90,7 +99,11 @@ class TexturePool {
         }
     } workers_[3];
     unsigned count_=0;
+    JoinBackoff backoff_[3];
 public:
+    int pin_rc=-1,main_core=-1;
+    unsigned serial_batches=0,slow_joins=0;
+    uint64_t max_join_us=0;
     unsigned mask=0,dispatches=0;
     uint64_t wait_us=0;
     unsigned jobs(int core)const{
@@ -100,6 +113,8 @@ public:
     void start(){
         const int current=sceKernelGetCpuId();
         const int main_cpu=current>=0&&current<=2?current:0;
+        main_core=main_cpu;
+        pin_rc=sceKernelChangeThreadCpuAffinityMask(sceKernelGetThreadId(),SCE_KERNEL_CPU_MASK_USER_0<<main_cpu);
         // Test the actual scheduling capability, not a plugin file name.
         for(int core=0;core<4;++core){
             if(core==main_cpu)continue;
@@ -110,13 +125,21 @@ public:
         while(count_)workers_[--count_].close();
         mask=0;
     }
-    template<class F> void split(unsigned bytes,unsigned rows,F f){
-        const unsigned lanes=TextureRanges::lanes(bytes,rows,count_);
-        if(lanes==1){f(0,rows);return;}
+    template<class F> void split(unsigned bytes,unsigned rows,F f,unsigned helper_limit=3,bool user_only=false){
+        // Caller affinity can differ when the serialized guest switches threads.
+        unsigned selected[3],available=0;
+        const int current=sceKernelGetCpuId();
+        for(unsigned j=0;j<count_;++j){
+            if(!backoff_[j].available())continue;
+            if(workers_[j].requested==current||(user_only&&workers_[j].requested==3))continue;
+            if(available<helper_limit)selected[available++]=j;
+        }
+        const unsigned lanes=TextureRanges::lanes(bytes,rows,available);
+        if(lanes==1){++serial_batches;f(0,rows);return;}
         ++dispatches;
         unsigned active=0;
         for(unsigned i=1;i<lanes;++i){
-            auto& w=workers_[i-1];
+            auto& w=workers_[selected[i-1]];
             w.first=TextureRanges::cut(rows,i,lanes);
             w.last=TextureRanges::cut(rows,i+1,lanes);
             w.context=&f;
@@ -128,9 +151,15 @@ public:
         f(0,TextureRanges::cut(rows,1,lanes));
         const auto start=std::chrono::steady_clock::now();
         for(unsigned i=0;i<lanes-1;++i)if(active&(1u<<i)){
-            auto& w=workers_[i];
+            const auto j=selected[i];
+            auto& w=workers_[j];
+            const auto before=std::chrono::steady_clock::now();
             while(sceKernelWaitSema(w.done,1,nullptr)<0)sceKernelDelayThread(50);
             while(w.ready.load(std::memory_order_acquire))sceKernelDelayThread(1);
+            const auto us=uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-before).count());
+            backoff_[j].observe(us);
+            if(us>1500)++slow_joins;
+            if(us>max_join_us)max_join_us=us;
             ++w.jobs;
         }
         wait_us+=std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-start).count();
