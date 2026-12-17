@@ -146,8 +146,11 @@ class BootPresenter {
     struct HudTraceKey {uint32_t target=0,texture=0,format=0,primitive=0,kind=0;};
     std::array<HudTraceKey,128> trace_keys_{};
     unsigned trace_used_=0;
+    bool trace_mission_=false;
     void trace_ui(unsigned kind,unsigned value=0){
-        if(!trace_file_||front_end||trace_used_==trace_keys_.size())return;
+        if(!trace_file_)return;
+        if(trace_mission_==front_end){trace_used_=0;trace_mission_=!front_end;}
+        if(trace_used_==trace_keys_.size())return;
         const auto target=kind==2?offset_:target_;
         // Deduplicate by target and state, not by frame or draw count.
         const uint32_t tex=kind==1?0:offset_;
@@ -156,7 +159,7 @@ class BootPresenter {
             if(k.target==target&&k.texture==tex&&k.format==format_&&k.primitive==primitive_&&k.kind==kind)return;
         }
         trace_keys_[trace_used_++]={target,tex,format_,primitive_,kind};
-        std::fprintf(trace_file_,"[build=B46] hud_trace kind=%u target=%08x back=%08x tex=%08x fmt=%08x size=%08x stride=%08x clip=%08x,%08x surface=%08x pitch=%08x clear=%08x,%08x prim=%u depth=%u write=%u blend=%u/%x/%x pos=%x uv=%x color=%x value=%08x xy0=%g,%g xy2=%g,%g\n",
+        std::fprintf(trace_file_,"[build=B47] hud_trace kind=%u target=%08x back=%08x tex=%08x fmt=%08x size=%08x stride=%08x clip=%08x,%08x surface=%08x pitch=%08x clear=%08x,%08x prim=%u depth=%u write=%u blend=%u/%x/%x pos=%x uv=%x color=%x value=%08x xy0=%g,%g xy2=%g,%g\n",
             kind,target_,back_,offset_,format_,size_,stride_,clip_x_,clip_y_,surface_fmt_,surface_pitch_,clear_x_,clear_y_,primitive_,unsigned(depth_test_),unsigned(scene_.depth_write),unsigned(blending_),blend_src_,blend_dst_,fx_.format[0],fx_.format[2],fx_.format[3],value,double(verts_[0].x),double(verts_[0].y),double(verts_[2].x),double(verts_[2].y));
     }
     // Bounds of the NV097 registers used by method(). Keep packets that
@@ -288,7 +291,7 @@ class BootPresenter {
     // Reject unknown formats and all 3D/clip-space packets.
     bool inline_hud(vita_guest::PageTable& pages,const uint32_t* p,unsigned n){
         ++inline_packets;
-        if(primitive_!=8&&primitive_!=6&&primitive_!=7){++inline_reject_primitive;return false;}
+        if(primitive_!=8&&(front_end||(primitive_!=6&&primitive_!=7))){++inline_reject_primitive;return false;}
         if(target_!=back_){++inline_reject_target;if(auto* s=hud_surfaces_.track(target_))++s->inline_count;}
         if(scene_.depth_write){++inline_reject_depth;return false;}
         const auto stride=fx_.screen_stride(enabled_);
@@ -470,6 +473,7 @@ public:
     bool front_end=true;
     void set_trace(FILE* f){trace_file_=f;}
     const HudSurfaces& hud_surfaces()const{return hud_surfaces_;}
+    unsigned palette_rebuilds()const{return scene_.palette_rebuilds;}
     static uint32_t abgr(uint32_t c){return 0xff000000u|((c&255)<<16)|(c&0xff00)|((c>>16)&255);}
 #ifdef TCNYC_USE_GXM
     NativeScene& native(){return scene_.native;}
