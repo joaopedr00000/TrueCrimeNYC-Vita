@@ -108,7 +108,7 @@ public:
 #endif
     unsigned triangles=0,skinned=0;
 #ifdef TCNYC_USE_GXM
-    unsigned skin_batches=0,skin_vertices=0;
+    unsigned skin_batches=0,skin_vertices=0,group_batches=0,group_packets=0,group_vertices=0;
 #endif
     bool depth_write=true,opaque=false;
     void begin(){
@@ -161,10 +161,11 @@ public:
         if(first<end)std::memcpy(constants_.data()+first,data+(first-constant_),4*(end-first));
         constant_+=count;
     }
-    template<class Texture>
-    void arrays(vita_guest::PageTable& pages,uint32_t value,const Texture& tex){
+    struct VertexSource {const uint8_t* p=nullptr;const uint8_t* skin=nullptr;unsigned n=0,stride=0;bool animated=false;};
+    VertexSource source(vita_guest::PageTable& pages,uint32_t value)const{
+        VertexSource s;
         const bool animated=(format_&0xffff)==0x1432;
-        if((!animated&&(format_&0xffff)!=0xe31)||!tex.src||!tex.world()){run_=0;return;}
+        if(!animated&&(format_&0xffff)!=0xe31)return s;
         const unsigned start=value&0xffffff,n=1+(value>>24),stride=animated?20:14;
         auto stream=[&](uint32_t va,unsigned step)->const uint8_t*{
             const uint64_t address=uint64_t(va)+step*start;
@@ -174,7 +175,15 @@ public:
         auto* p=stream(vertex_,stride);
         const auto* skin=animated?stream(indices_,12):nullptr;
         if(!p||(animated&&(!skin||weights_!=indices_+8||(index_fmt_&65535)!=0xc45||
-                          (weight_fmt_&65535)!=0xc44))){run_=0;return;}
+                          (weight_fmt_&65535)!=0xc44)))return s;
+        return {p,skin,n,stride,animated};
+    }
+    template<class Texture>
+    void arrays(vita_guest::PageTable& pages,uint32_t value,const Texture& tex,const Point* prepared=nullptr){
+        const auto s=source(pages,value);
+        if(!s.p||!tex.src||!tex.world()){run_=0;return;}
+        const auto* p=s.p;const auto* skin=s.skin;
+        const auto n=s.n,stride=s.stride;const bool animated=s.animated;
         if(animated)skinned+=n;
 #ifdef TCNYC_USE_GXM
         if(native.active()){
@@ -182,9 +191,9 @@ public:
             // Immutable guest vertex streams and palette during this synchronous draw.
             // Decode into ordinary RAM; only the render thread writes the GPU arena.
             std::array<Point,256> skin_points;
-            const Point* cached=animated?nullptr:native.mesh.get(p,n,uv_scale(),
+            const Point* cached=animated?prepared:native.mesh.get(p,n,uv_scale(),
                 [this](const uint8_t* src){return unpack(src,nullptr);});
-            if(animated&&n>=224){
+            if(animated&&!prepared&&n>=224){
                 // Skin weights vary widely; use a shared claim queue rather than
                 // letting the slowest equal-size slice dictate the join time.
                 WorkClaims claims(n,64);
@@ -222,6 +231,44 @@ public:
             if(run_>=2)triangle(prev_[0],prev_[1],v,tex);
             prev_[0]=prev_[1];prev_[1]=v;++run_;
         }
+    }
+    // NV097 DRAW_ARRAYS non-incrementing packets share the same vertex
+    // streams, matrix palette, texture and render state. Decode multiple
+    // packets concurrently, then submit in original order (including tails).
+    template<class Texture>
+    void arrays_group(vita_guest::PageTable& pages,const uint32_t* values,unsigned count,const Texture& tex){
+#ifdef TCNYC_USE_GXM
+        if(native.active()&&(format_&0xffff)==0x1432&&count>=2){
+            constexpr unsigned max_packets=8;
+            for(unsigned base=0;base<count;){
+                const unsigned k=std::min(max_packets,count-base);
+                std::array<VertexSource,max_packets> streams{};
+                std::array<std::array<Point,256>,max_packets> points;
+                unsigned vertices=0;
+                for(unsigned j=0;j<k;++j){streams[j]=source(pages,values[base+j]);vertices+=streams[j].n;}
+                if(k>=2&&vertices>=384){
+                    // One work claim per 32 vertices, across draw boundaries.
+                    // Every lane operates on disjoint ordinary RAM.
+                    WorkClaims claims(k*8,1);
+                    native.pool.split(vertices*1024u,k*8,[&](unsigned,unsigned){
+                        unsigned first,last;
+                        while(claims.claim(first,last)){
+                            const unsigned j=first/8,offset=(first%8)*32;
+                            const auto& s=streams[j];
+                            if(!s.p||offset>=s.n)continue;
+                            for(unsigned v=offset;v<std::min(s.n,offset+32);++v)
+                                points[j][v]=unpack(s.p+v*s.stride,s.skin+12*v);
+                        }
+                    },3,false);
+                    ++group_batches;group_packets+=k;group_vertices+=vertices;
+                    for(unsigned j=0;j<k;++j)arrays(pages,values[base+j],tex,streams[j].p?points[j].data():nullptr);
+                }else for(unsigned j=0;j<k;++j)arrays(pages,values[base+j],tex);
+                base+=k;
+            }
+            return;
+        }
+#endif
+        for(unsigned j=0;j<count;++j)arrays(pages,values[j],tex);
     }
     void resolve(uint32_t* dst,unsigned w,unsigned h)const{
         if(!w||w>960||!h||color_.empty())return;
