@@ -92,6 +92,7 @@ static uint64_t matrix_sample_us=0;
 static bool matrix_fast_enabled=false,menu_cache_enabled=false;
 X86_EXTERN_FUNC(__imp__sub_0024C6E0);
 X86_FUNC(sub_0024C6E0){
+    tcnyc::profile::Scope profile_matrix(0x0024c6e0);
     if(matrix_fast_enabled&&tcnyc::vita::fast_matrix(ctx,base)){++matrix_fast_calls;return;}
     if((++matrix_fallback_calls&255u)!=1){__imp__sub_0024C6E0(ctx,base);return;}
     const auto begin=std::chrono::steady_clock::now();
@@ -192,6 +193,7 @@ void vertical_blank(X86Context& ctx,uint8_t* base,bool wait,bool native_swap){
     if(!gpu.width||in_callback)return;
     if(!wait && steady_clock::now()<next)return;
     if(wait){
+        tcnyc::profile::StageScope sample_stage(tcnyc::profile::wait);
 #ifdef __vita__
         // A queued GXM swap already targets the next display refresh.
         // Throttle fast frames, but do not add another interval to a late one.
@@ -405,6 +407,13 @@ struct FrameStats {
     Clock::time_point start{};
     uint64_t draw=0,display=0,wait=0,submission=0,bytes=0,fence=0;
     unsigned count=0,cached=0;
+    static void matrix_window(unsigned frames){
+        static unsigned calls0=0,samples0=0;static uint64_t us0=0;
+        const unsigned calls=matrix_fallback_calls-calls0,n=matrix_samples-samples0;
+        const auto us=matrix_sample_us-us0;
+        std::fprintf(out,"[bound=unknown] [profile=B48] matrix_window calls=%u samples=%u sampled_us=%llu estimated_original_us_per_frame=%llu method=systematic_call_sample\n",calls,n,(unsigned long long)us,(unsigned long long)(n&&frames?us*calls/n/frames:0));
+        calls0=matrix_fallback_calls;samples0=matrix_samples;us0=matrix_sample_us;
+    }
     static uint64_t elapsed(Clock::time_point from){
         return std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-from).count();
     }
@@ -429,6 +438,7 @@ struct FrameStats {
 #ifdef __vita__
         report_cpu_window(count,us);
 #endif
+        matrix_window(count);
         std::fflush(out);
         *this=FrameStats{};start=Clock::now();
     }

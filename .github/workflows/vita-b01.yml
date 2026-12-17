@@ -23,6 +23,8 @@ jobs:
           /tmp/b04-guest
           clang++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -DTCNYC_VITA_SEGMENTED -I../../../sdk/runtime boot_test.cpp ../../../sdk/runtime/kernel/crypto.cpp -o /tmp/b30-test
           /tmp/b30-test
+          clang++ -std=c++17 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined -DTCNYC_PROFILE_GUEST -I../../../sdk/runtime profile_test.cpp -o /tmp/b48-profile
+          /tmp/b48-profile
           python3 -m unittest -v prepare_test adapt_guest_test
           python3 prepare.py audit ../../.. > /tmp/b02-audit.json
   armv7:
@@ -75,6 +77,7 @@ jobs:
           cp platform/vita/b01/{adapt_guest.py,boot_guest.cpp,boot_*.h} /tmp/nyc-abi/
           clang++ -std=c++17 -DTCNYC_VITA_SEGMENTED -Isdk/runtime -Wall -Wextra -Werror -c platform/vita/b01/boot_guest.cpp -o /tmp/nyc-abi/boot_guest_host.o
           bash -ec 'arm-vita-eabi-g++ -std=c++17 -O1 -Wall -Wextra -Werror -DTCNYC_VITA_SEGMENTED -Isdk/runtime -c platform/vita/b01/boot_guest.cpp -o /tmp/nyc-abi/boot_guest_arm.o'
+          bash -ec 'arm-vita-eabi-g++ -std=c++17 -O1 -Wall -Wextra -Werror -DTCNYC_VITA_SEGMENTED -DTCNYC_PROFILE_GUEST -Isdk/runtime -c platform/vita/b01/boot_guest.cpp -o /tmp/nyc-abi/boot_guest_profile_arm.o'
           (cd /tmp/nyc-abi && tar -czf /tmp/nyc-abi.tar.gz cpu xbe kernel adapt_guest.py boot_guest.cpp boot_*.h)
       - uses: actions/upload-artifact@v4
         with:
