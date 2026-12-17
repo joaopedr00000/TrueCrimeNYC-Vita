@@ -479,6 +479,8 @@ public:
     NativeScene& native(){return scene_.native;}
     unsigned skin_batches()const{return scene_.skin_batches;}
     unsigned parallel_skin_vertices()const{return scene_.skin_vertices;}
+    uint64_t grouped_prepare_us()const{return scene_.group_prepare_us;}
+    unsigned grouped_serial()const{return scene_.group_serial;}
     unsigned grouped_skin_batches()const{return scene_.group_batches;}
     unsigned grouped_skin_packets()const{return scene_.group_packets;}
     unsigned grouped_skin_vertices()const{return scene_.group_vertices;}

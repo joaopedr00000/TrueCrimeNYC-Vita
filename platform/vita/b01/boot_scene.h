@@ -118,6 +118,8 @@ public:
     unsigned triangles=0,skinned=0,palette_rebuilds=0;
 #ifdef TCNYC_USE_GXM
     unsigned skin_batches=0,skin_vertices=0,group_batches=0,group_packets=0,group_vertices=0;
+    uint64_t group_prepare_us=0;
+    unsigned group_serial=0;
 #endif
     bool depth_write=true,opaque=false;
     void begin(){
@@ -260,7 +262,8 @@ public:
                 std::array<std::array<Point,256>,max_packets> points;
                 unsigned vertices=0;
                 for(unsigned j=0;j<k;++j){streams[j]=source(pages,values[base+j]);vertices+=streams[j].n;}
-                if(k>=2&&vertices>=384){
+                if(k>=2&&vertices>=256){
+                    const auto prep_start=std::chrono::steady_clock::now();
                     // One work claim per 32 vertices, across draw boundaries.
                     // Every lane operates on disjoint ordinary RAM.
                     WorkClaims claims(k*8,1);
@@ -274,9 +277,10 @@ public:
                                 points[j][v]=unpack(s.p+v*s.stride,s.skin+12*v);
                         }
                     },3,false);
+                    group_prepare_us+=std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-prep_start).count();
                     ++group_batches;group_packets+=k;group_vertices+=vertices;
                     for(unsigned j=0;j<k;++j)arrays(pages,values[base+j],tex,streams[j].p?points[j].data():nullptr);
-                }else for(unsigned j=0;j<k;++j)arrays(pages,values[base+j],tex);
+                }else {++group_serial;for(unsigned j=0;j<k;++j)arrays(pages,values[base+j],tex);}
                 base+=k;
             }
             return;
