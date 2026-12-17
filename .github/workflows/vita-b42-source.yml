@@ -1,0 +1,21 @@
+name: B42 offline source export
+on:
+  push:
+    branches: ['vita/b01-memory-probe']
+    paths: ['.github/workflows/vita-b42-source.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  source:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: b0ddb03cca908ba9ba6cfbaadfc7680b6f3d6b2b
+      - run: git archive --format=tar.gz HEAD platform/vita/b01 sdk/runtime config sdk/xdk LICENSE > /tmp/tcnyc-b42-source.tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tcnyc-b42-source
+          path: /tmp/tcnyc-b42-source.tar.gz
+          retention-days: 1
