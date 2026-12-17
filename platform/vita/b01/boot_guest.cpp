@@ -147,12 +147,24 @@ void x86_cpuid(X86Context& ctx) {
 namespace {
 uint32_t arg(X86Context& ctx,uint8_t* base,unsigned i){return X86_MEM32(ctx.esp+4+4*i);}
 void done(X86Context& ctx,uint32_t value,unsigned args){ctx.eax=value;ctx.esp+=4+4*args;}
+struct GuestCallSample {
+    unsigned calls=0,samples=0;
+    uint64_t us=0;
+    void run(void (*fn)(X86Context&,uint8_t*),X86Context& ctx,uint8_t* base){
+        if((++calls&63u)!=1){fn(ctx,base);return;}
+        const auto start=std::chrono::steady_clock::now();
+        fn(ctx,base);
+        us+=std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-start).count();
+        ++samples;
+    }
+};
+GuestCallSample indexed_sample,up_sample,texture_sample;
 void d3d_checkpoint(const char* name,unsigned& count,X86Context& ctx,uint8_t* base){
     if(++count>4)return;
     auto* table=reinterpret_cast<vita_guest::PageTable*>(base);
     uint32_t caller=0;
     if(auto* p=table->span(ctx.esp,4))std::memcpy(&caller,p,4);
-    std::fprintf(out,"[build=B45] d3d_hook name=%s call=%u caller=%08x mode=original\n",name,count,caller);
+    std::fprintf(out,"[build=B46] d3d_hook name=%s call=%u caller=%08x mode=original\n",name,count,caller);
     std::fflush(out);
 }
 }
@@ -226,7 +238,7 @@ X86_FUNC(sub_0024C020) {
             for(unsigned i=0;i<extra;++i)X86_MEM32(nodes+i*12)=i+1==extra?next:nodes+(i+1)*12;
             X86_MEM32(slot)=nodes;
             extended=true;
-            std::fprintf(out,"[build=B45] stream_ring extra=%u\n",extra);
+            std::fprintf(out,"[build=B46] stream_ring extra=%u\n",extra);
         }
     }
     const uint32_t request=arg(ctx,base,0);
@@ -280,7 +292,7 @@ X86_FUNC(sub_00294AC2) {
     }
     // DSERR_NODRIVER is handled by the game. No simulated audio device.
     if(auto dst=arg(ctx,base,1))X86_MEM32(dst)=0;
-    std::fprintf(out,"[build=B45] xbox_dsound_unavailable DirectSoundCreate status=88780078\n");
+    std::fprintf(out,"[build=B46] xbox_dsound_unavailable DirectSoundCreate status=88780078\n");
     done(ctx,0x88780078,3);
 }
 // Listener updates are issued every frame even after a failed open.
@@ -304,7 +316,7 @@ X86_EXTERN_FUNC(__imp__sub_00241020);
 X86_FUNC(sub_00241020) {
     const auto caller=X86_MEM32(ctx.esp);
     if(caller==0xa9a58||caller==0xa9a66||caller==0xa9a74||caller==0xa9a80){
-        std::fprintf(out,"[build=B45] startup_movie_skipped caller=%08x\n",caller);
+        std::fprintf(out,"[build=B46] startup_movie_skipped caller=%08x\n",caller);
         done(ctx,0,0);return; // cdecl, caller pops the three arguments
     }
     __imp__sub_00241020(ctx,base);
@@ -321,21 +333,21 @@ X86_EXTERN_FUNC(__imp__sub_002BC300);
 X86_FUNC(sub_002BC300) {
     static unsigned count=0;
     d3d_checkpoint("D3DDevice_DrawVerticesUP",count,ctx,base);
-    __imp__sub_002BC300(ctx,base);
+    up_sample.run(__imp__sub_002BC300,ctx,base);
 }
 
 X86_EXTERN_FUNC(__imp__sub_002BC580);
 X86_FUNC(sub_002BC580) {
     static unsigned count=0;
     d3d_checkpoint("D3DDevice_DrawIndexedVertices",count,ctx,base);
-    __imp__sub_002BC580(ctx,base);
+    indexed_sample.run(__imp__sub_002BC580,ctx,base);
 }
 
 X86_EXTERN_FUNC(__imp__sub_002B8A40);
 X86_FUNC(sub_002B8A40) {
     static unsigned count=0;
     d3d_checkpoint("D3DDevice_SetTexture",count,ctx,base);
-    __imp__sub_002B8A40(ctx,base);
+    texture_sample.run(__imp__sub_002B8A40,ctx,base);
 }
 
 X86_EXTERN_FUNC(__imp__sub_002BB730);
@@ -370,7 +382,7 @@ struct FrameStats {
         const auto us=elapsed(start);
         if(!us||(count<60&&us<3000000))return;
         auto avg=[this](uint64_t v){return unsigned(v/count);};
-        std::fprintf(out,"[build=B45] perf swap=%u frames=%u fps_x10=%u frame_us=%u scene_submit_us=%u draw_us=%u display_us=%u wait_us=%u push_bytes=%u cached=%u\n",
+        std::fprintf(out,"[build=B46] perf swap=%u frames=%u fps_x10=%u frame_us=%u scene_submit_us=%u draw_us=%u display_us=%u wait_us=%u push_bytes=%u cached=%u\n",
             swap,count,unsigned(count*10000000ull/us),avg(us),avg(submission),avg(draw),avg(display),avg(wait),avg(bytes),cached);
         // CPU-side wall times are not GPU utilization. Report the measured
         // dominant CPU submission stage only, without claiming a GPU bound.
@@ -390,6 +402,7 @@ bool flush_commands(uint8_t* base){
     auto* words=reinterpret_cast<const uint32_t*>(x86_guest_span(base,gpu.scratch,used?used:4));
     const auto back=X86_MEM32(gpu.color[1]+4);
     presenter.front_end=!threads->mission_started;
+    presenter.set_trace(out);
 #ifdef TCNYC_USE_GXM
     // NTSC renderer + kScaleX, same field as src/game/camera.cpp.
     if(auto* field=pages.span(0x36fe88,4)){
@@ -459,29 +472,31 @@ X86_FUNC(sub_002BECC0) {
 #ifdef __vita__
         audio.report(out);
 #endif
-        std::fprintf(out,"[build=B45] engine_swap=%u bytes=%u decoded=%u ui_quads=%u textured=%u skipped=%u triangles=%u skin_vertices=%u\n",
+        std::fprintf(out,"[build=B46] guest_d3d_samples indexed_calls=%u indexed_samples=%u indexed_us=%llu up_calls=%u up_samples=%u up_us=%llu texture_calls=%u texture_samples=%u texture_us=%llu\n",
+            indexed_sample.calls,indexed_sample.samples,(unsigned long long)indexed_sample.us,up_sample.calls,up_sample.samples,(unsigned long long)up_sample.us,texture_sample.calls,texture_sample.samples,(unsigned long long)texture_sample.us);
+        std::fprintf(out,"[build=B46] engine_swap=%u bytes=%u decoded=%u ui_quads=%u textured=%u skipped=%u triangles=%u skin_vertices=%u\n",
             swap,used,unsigned(decoded),presenter.quads,presenter.textured,presenter.skipped,presenter.triangles(),presenter.skinned());
 #ifdef TCNYC_USE_GXM
         const auto& engine=presenter.native();
         const auto& pool=engine.pool;
-        std::fprintf(out,"[build=B45] texture_worker_mask=%x jobs_cpu0=%u jobs_cpu1=%u jobs_cpu2=%u jobs_cpu3=%u batches=%u join_total_us=%llu\n",
+        std::fprintf(out,"[build=B46] texture_worker_mask=%x jobs_cpu0=%u jobs_cpu1=%u jobs_cpu2=%u jobs_cpu3=%u batches=%u join_total_us=%llu\n",
             pool.mask,pool.jobs(0),pool.jobs(1),pool.jobs(2),pool.jobs(3),pool.dispatches,static_cast<unsigned long long>(pool.wait_us));
-        std::fprintf(out,"[build=B45] worker_active_us cpu0=%llu cpu1=%llu cpu2=%llu cpu3=%llu grouped_batches=%u grouped_packets=%u grouped_vertices=%u\n",
+        std::fprintf(out,"[build=B46] worker_active_us cpu0=%llu cpu1=%llu cpu2=%llu cpu3=%llu grouped_batches=%u grouped_packets=%u grouped_vertices=%u\n",
             (unsigned long long)pool.work_us(0),(unsigned long long)pool.work_us(1),(unsigned long long)pool.work_us(2),(unsigned long long)pool.work_us(3),presenter.grouped_skin_batches(),presenter.grouped_skin_packets(),presenter.grouped_skin_vertices());
-        std::fprintf(out,"[build=B45] cpu_schedule pin_core=%d pin_rc=%08x serial_batches=%u slow_joins=%u max_join_us=%llu rect_reordered=%u\n",pool.main_core,unsigned(pool.pin_rc),pool.serial_batches,pool.slow_joins,static_cast<unsigned long long>(pool.max_join_us),presenter.ui_rect_reordered);
-        std::fprintf(out,"[build=B45] matrix_fast=%u matrix_fallback=%u render_pins=%u render_pin_rc=%08x render_tid=%d\n",matrix_fast_calls,matrix_fallback_calls,pool.render_pins,unsigned(pool.render_pin_rc),pool.render_tid);
-        std::fprintf(out,"[build=B45] cpu_hud skin_batches=%u parallel_skin_vertices=%u inline_hud_quads=%u main_cpu=%d main_affinity=%08x\n",presenter.skin_batches(),presenter.parallel_skin_vertices(),presenter.inline_quads,sceKernelGetCpuId(),unsigned(sceKernelGetThreadCpuAffinityMask(sceKernelGetThreadId())));
+        std::fprintf(out,"[build=B46] cpu_schedule pin_core=%d pin_rc=%08x serial_batches=%u slow_joins=%u max_join_us=%llu rect_reordered=%u\n",pool.main_core,unsigned(pool.pin_rc),pool.serial_batches,pool.slow_joins,static_cast<unsigned long long>(pool.max_join_us),presenter.ui_rect_reordered);
+        std::fprintf(out,"[build=B46] matrix_fast=%u matrix_fallback=%u render_pins=%u render_pin_rc=%08x render_tid=%d\n",matrix_fast_calls,matrix_fallback_calls,pool.render_pins,unsigned(pool.render_pin_rc),pool.render_tid);
+        std::fprintf(out,"[build=B46] cpu_hud skin_batches=%u parallel_skin_vertices=%u inline_hud_quads=%u main_cpu=%d main_affinity=%08x\n",presenter.skin_batches(),presenter.parallel_skin_vertices(),presenter.inline_quads,sceKernelGetCpuId(),unsigned(sceKernelGetThreadCpuAffinityMask(sceKernelGetThreadId())));
         const auto& hs=presenter.hud_surfaces();
-        std::fprintf(out,"[build=B45] hud_targets=%u restored=%u invalidated=%u overflow=%u\n",hs.used,hs.restored,hs.invalid,hs.overflow);
+        std::fprintf(out,"[build=B46] hud_targets=%u restored=%u invalidated=%u overflow=%u\n",hs.used,hs.restored,hs.invalid,hs.overflow);
         for(unsigned i=0;i<hs.used;++i){const auto& s=hs.surfaces[i];
-            std::fprintf(out,"[build=B45] hud_surface offset=%08x size=%ux%u format=%08x pitch=%u clears=%u quads=%u world=%u inline=%u samples=%u valid=%u\n",
+            std::fprintf(out,"[build=B46] hud_surface offset=%08x size=%ux%u format=%08x pitch=%u clears=%u quads=%u world=%u inline=%u samples=%u valid=%u\n",
                 s.offset,s.w,s.h,s.format,s.pitch,s.clear_count,s.quad_count,s.world_count,s.inline_count,s.samples,unsigned(s.valid));}
-        std::fprintf(out,"[build=B45] ui_reject rotated=%u target=%u texture=%u surface=%u last_texture_fmt=%02x inline_packets=%u primitive=%u inline_target=%u depth=%u layout=%u coords=%u last_words=%u pos=%02x uv=%02x color=%02x\n",
+        std::fprintf(out,"[build=B46] ui_reject rotated=%u target=%u texture=%u surface=%u last_texture_fmt=%02x inline_packets=%u primitive=%u inline_target=%u depth=%u layout=%u coords=%u last_words=%u pos=%02x uv=%02x color=%02x\n",
             presenter.ui_reject_rotated,presenter.ui_reject_target,presenter.ui_reject_texture,presenter.ui_reject_surface,presenter.last_ui_format,presenter.inline_packets,presenter.inline_reject_primitive,presenter.inline_reject_target,presenter.inline_reject_depth,presenter.inline_reject_format,presenter.inline_reject_coords,presenter.last_inline_words,presenter.last_inline_pos,presenter.last_inline_uv,presenter.last_inline_color);
-        std::fprintf(out,"[build=B45] mesh_bytes=%u mesh_hits=%u mesh_misses=%u reused_vertices=%u\n",
+        std::fprintf(out,"[build=B46] mesh_bytes=%u mesh_hits=%u mesh_misses=%u reused_vertices=%u\n",
                      engine.mesh.bytes,engine.mesh.hits,engine.mesh.misses,engine.mesh.reused);
-        std::fprintf(out,"[build=B45] render_state descriptor_reuses=%u transform_reuses=%u menu_cache=%u matrix_fast=%u\n",engine.descriptor_reuses,engine.transform_reuses,unsigned(menu_cache_enabled),unsigned(matrix_fast_enabled));
-        std::fprintf(out,"[build=B45] gpu_draws=%u gpu_dropped=%u arena_bytes=%u resident_bytes=%u geometry_bytes=%u ui_bytes=%u fx=%u texture_hits=%u texture_uploads=%u fence_us=%llu merged_strips=%u projection_x1000=%u\n",engine.calls,engine.dropped,engine.used(),engine.resident_bytes(),engine.geometry_bytes(),engine.ui_bytes(),engine.effects,engine.hits,engine.uploads,static_cast<unsigned long long>(engine.fence_us),engine.merged,unsigned(engine.projection_x*1000.f));
+        std::fprintf(out,"[build=B46] render_state descriptor_reuses=%u transform_reuses=%u menu_cache=%u matrix_fast=%u\n",engine.descriptor_reuses,engine.transform_reuses,unsigned(menu_cache_enabled),unsigned(matrix_fast_enabled));
+        std::fprintf(out,"[build=B46] gpu_draws=%u gpu_dropped=%u arena_bytes=%u resident_bytes=%u geometry_bytes=%u ui_bytes=%u fx=%u texture_hits=%u texture_uploads=%u fence_us=%llu merged_strips=%u projection_x1000=%u\n",engine.calls,engine.dropped,engine.used(),engine.resident_bytes(),engine.geometry_bytes(),engine.ui_bytes(),engine.effects,engine.hits,engine.uploads,static_cast<unsigned long long>(engine.fence_us),engine.merged,unsigned(engine.projection_x*1000.f));
 #endif
         std::fflush(out);
     }
@@ -513,7 +528,7 @@ int main(int argc,char** argv){
 #ifdef __vita__
     (void)argc; (void)argv;
     sceIoMkdir("ux0:data/TrueCrimeNYC",0777);
-    out=std::fopen("ux0:data/TrueCrimeNYC/boot-b45.log","w");
+    out=std::fopen("ux0:data/TrueCrimeNYC/boot-b46.log","w");
     if(!out)return 1;
     const char* path="ux0:data/TrueCrimeNYC/default.xbe";
 #else
@@ -529,7 +544,7 @@ int main(int argc,char** argv){
     matrix_fast_enabled=std::getenv("TCNYC_MATRIX_FAST")!=nullptr;
     menu_cache_enabled=std::getenv("TCNYC_MENU_CACHE")!=nullptr;
 #endif
-    std::fprintf(out,"[build=B45] native_entry revision=b45-grouped-render matrix_fast=%u menu_cache=%u\n",unsigned(matrix_fast_enabled),unsigned(menu_cache_enabled));
+    std::fprintf(out,"[build=B46] native_entry revision=b46-skin-neon-hud matrix_fast=%u menu_cache=%u\n",unsigned(matrix_fast_enabled),unsigned(menu_cache_enabled));
     std::fflush(out);
     int status=1;
     xbe_draw_radius_scale=.7f;
@@ -538,20 +553,20 @@ int main(int argc,char** argv){
 #ifdef __vita__
     const int before=scePowerGetArmClockFrequency();
     const int rc=before>0&&before<444?scePowerSetArmClockFrequency(444):0;
-    std::fprintf(out,"[build=B45] cpu_before_mhz=%d cpu_mhz=%d clock_rc=%08x\n",
+    std::fprintf(out,"[build=B46] cpu_before_mhz=%d cpu_mhz=%d clock_rc=%08x\n",
                  before,scePowerGetArmClockFrequency(),unsigned(rc));
     if(enabled("ux0:data/TrueCrimeNYC/dmr.enable")){
         const int rc=sceAppMgrGrowMemory(125u<<20,0);
-        std::fprintf(out,"[build=B45] optional_dmr rc=%08x\n",unsigned(rc));
+        std::fprintf(out,"[build=B46] optional_dmr rc=%08x\n",unsigned(rc));
     }
     SceKernelFreeMemorySizeInfo info{};info.size=sizeof info;
     if(sceKernelGetFreeMemorySize(&info)>=0)
-        std::fprintf(out,"[build=B45] free_user=%d free_cdram=%d\n",info.size_user,info.size_cdram);
+        std::fprintf(out,"[build=B46] free_user=%d free_cdram=%d\n",info.size_user,info.size_cdram);
 #ifdef TCNYC_USE_GXM
     const bool native=!enabled("ux0:data/TrueCrimeNYC/cpu.enable")&&presenter.native().start();
     gpu.wide=native;
     sceKernelGetFreeMemorySize(&info);
-    std::fprintf(out,"[build=B45] renderer=%s free_cdram=%d free_user=%d arena_capacity=%u\n",
+    std::fprintf(out,"[build=B46] renderer=%s free_cdram=%d free_user=%d arena_capacity=%u\n",
         native?"gxm_960x544":"cpu_fallback",info.size_cdram,info.size_user,presenter.native().capacity());
 #else
     if(enabled("ux0:data/TrueCrimeNYC/gxm-probe.enable"))tcnyc::vita::probe_gxm(out);
@@ -582,14 +597,14 @@ int main(int argc,char** argv){
             bool abort=false;
             try{X86_PUSH32(0);x86_icall(ctx,base,image.entry);}
             catch(const tcnyc::vita::ThreadExit& e){std::fprintf(out,"[bound=unknown] initial_thread_exit status=%08x\n",e.status);}
-            catch(const std::bad_alloc&){std::fprintf(out,"[build=B45] cause=initial_memory_exhausted\n");abort=true;}
+            catch(const std::bad_alloc&){std::fprintf(out,"[build=B46] cause=initial_memory_exhausted\n");abort=true;}
             catch(...){abort=true;}
             status=runtime.finish(abort)?2:(abort?2:3);threads=nullptr;active_image=nullptr;
-            std::fprintf(out,"[build=B45] pbus_shadow accesses=%u command_status=%08x\n",image.table().pbus_accesses,image.table().pbus_command_status);
-            std::fprintf(out,"[build=B45] interrupt_mask_shadow crtc_accesses=%u crtc=%08x timer_accesses=%u timer=%08x irq_delivery=0\n",image.table().crtc_accesses,image.table().crtc_interrupt_enable,image.table().timer_accesses,image.table().timer_interrupt_enable);
-            std::fprintf(out,"[build=B45] pci_identity_accesses=%u pci_config_accesses=%u\n",image.table().identity_accesses,image.table().pci_config_accesses);
-            std::fprintf(out,"[build=B45] pmc_accesses=%u enable=%08x irq_mask=%08x\n",image.table().pmc_accesses,image.table().pmc_enable,image.table().pmc_intr_en);
-            std::fprintf(out,"[build=B45] pll=%u timer_config=%u pfb=%u\n",image.table().pll_accesses,image.table().timer_config_accesses,image.table().pfb_accesses);
+            std::fprintf(out,"[build=B46] pbus_shadow accesses=%u command_status=%08x\n",image.table().pbus_accesses,image.table().pbus_command_status);
+            std::fprintf(out,"[build=B46] interrupt_mask_shadow crtc_accesses=%u crtc=%08x timer_accesses=%u timer=%08x irq_delivery=0\n",image.table().crtc_accesses,image.table().crtc_interrupt_enable,image.table().timer_accesses,image.table().timer_interrupt_enable);
+            std::fprintf(out,"[build=B46] pci_identity_accesses=%u pci_config_accesses=%u\n",image.table().identity_accesses,image.table().pci_config_accesses);
+            std::fprintf(out,"[build=B46] pmc_accesses=%u enable=%08x irq_mask=%08x\n",image.table().pmc_accesses,image.table().pmc_enable,image.table().pmc_intr_en);
+            std::fprintf(out,"[build=B46] pll=%u timer_config=%u pfb=%u\n",image.table().pll_accesses,image.table().timer_config_accesses,image.table().pfb_accesses);
             std::fprintf(out,"[bound=unknown] phase=bootstrap_end gameplay=not_validated status=%d\n",status);
         }
     }catch(const Stop& e){status=e.status;}

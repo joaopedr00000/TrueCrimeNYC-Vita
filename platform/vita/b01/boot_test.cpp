@@ -27,6 +27,26 @@ void x86_icall(X86Context& ctx,uint8_t* base,uint32_t fn){
 }
 int main(){
     {
+        SkinPalette palette;
+        std::array<float,768> constants{};
+        uint32_t rng=123;
+        for(unsigned trial=0;trial<1000;++trial){
+            for(auto& x:constants){rng=rng*1664525u+1013904223u;x=float(int(rng>>16)-32768)/4096.f;}
+            palette.update(constants.data(),0,768);
+            float xyz[3]={.3f,-.7f,1.2f};
+            unsigned row=trial%190;
+            auto result=palette.transform(row,xyz);
+            for(unsigned j=0;j<3;++j){
+                const auto* b=constants.data()+row*4+j*4;
+                const float expected=((xyz[0]*b[0]+xyz[1]*b[1])+xyz[2]*b[2])+b[3];
+                assert(std::abs(result[j]-expected)<.00002f);
+            }
+            constants[row*4+5]+=1.f;palette.update(constants.data(),row*4+5,row*4+6);
+            auto changed=palette.transform(row,xyz);
+            assert(std::abs(changed[1]-result[1]-xyz[1])<.00002f);
+        }
+    }
+    {
         std::vector<uint8_t*> pages(1u<<20);
         std::array<uint8_t,4096> memory{};
         pages[1]=memory.data();
