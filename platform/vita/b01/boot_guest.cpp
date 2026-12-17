@@ -411,7 +411,7 @@ struct FrameStats {
         static unsigned calls0=0,samples0=0;static uint64_t us0=0;
         const unsigned calls=matrix_fallback_calls-calls0,n=matrix_samples-samples0;
         const auto us=matrix_sample_us-us0;
-        std::fprintf(out,"[bound=unknown] [profile=B48] matrix_window calls=%u samples=%u sampled_us=%llu estimated_original_us_per_frame=%llu method=systematic_call_sample\n",calls,n,(unsigned long long)us,(unsigned long long)(n&&frames?us*calls/n/frames:0));
+        if(frames)std::fprintf(out,"[bound=unknown] [profile=B48] matrix_window calls=%u samples=%u sampled_us=%llu estimated_original_us_per_frame=%llu method=systematic_call_sample\n",calls,n,(unsigned long long)us,(unsigned long long)(n&&frames?us*calls/n/frames:0));
         calls0=matrix_fallback_calls;samples0=matrix_samples;us0=matrix_sample_us;
     }
     static uint64_t elapsed(Clock::time_point from){
@@ -419,6 +419,7 @@ struct FrameStats {
     }
     void record(uint32_t swap,unsigned used,bool reused){
         if(!count&&start==Clock::time_point{}){
+            matrix_window(0);
             *this=FrameStats{};start=Clock::now();return; // exclude the loader
         }
         ++count;cached+=reused;bytes+=used;
@@ -579,7 +580,12 @@ X86_FUNC(sub_002BECC0) {
 #endif
     stats.wait+=FrameStats::elapsed(waiting);
     stats.record(swap,used,presenter.reused());
-    if(swap%60==0)tcnyc::profile::report(out,threads->mission_started?2:1,swap);
+    if(swap%60==0){
+        const auto saved=tcnyc::profile::suspend();
+        tcnyc::profile::report(out,threads->mission_started?2:1,swap);
+        tcnyc::profile::resume(saved);
+        std::fflush(out);
+    }
     presenter.end_frame(decoded);
     threads->run_apcs(ctx);
     done(ctx,swap,1);
