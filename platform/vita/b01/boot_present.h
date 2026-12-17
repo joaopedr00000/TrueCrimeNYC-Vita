@@ -2,6 +2,8 @@
 #pragma once
 #include "boot_device.h"
 #include "boot_effects.h"
+#include "boot_hud_surface.h"
+#include <cstdio>
 #include "boot_scene.h"
 #include <cmath>
 #include <vector>
@@ -17,7 +19,7 @@ namespace tcnyc::vita {
 struct BootTexture {
     const uint8_t* src=nullptr;
     uint32_t fmt=0,w=0,h=0,pitch=0;
-    bool blocks=false;
+    bool blocks=false,live_surface=false;
     const uint8_t* palette=nullptr;
     unsigned storage()const{return pitch*(blocks?(h+3)/4:h);}
     static unsigned morton(unsigned x,unsigned y,unsigned w,unsigned h){
@@ -54,7 +56,7 @@ struct BootTexture {
     bool world()const{return blocks||fmt==11;}
 
     bool bind(vita_guest::PageTable& pages,uint32_t offset,uint32_t format,uint32_t size,uint32_t stride,uint32_t pal=0){
-        src=nullptr;palette=nullptr;
+        src=nullptr;palette=nullptr;live_surface=false;
         fmt=(format>>8)&255;
         blocks=fmt==12||fmt==14||fmt==15;
         if(world()){
@@ -136,14 +138,17 @@ class BootPresenter {
     uint32_t blend_src_=1,blend_dst_=0;
     std::array<unsigned,16> targets_{};
     unsigned targets_used_=0;
+    HudSurfaces hud_surfaces_;
+    uint32_t clip_x_=0,clip_y_=0,surface_fmt_=0,surface_pitch_=0,clear_x_=0,clear_y_=0,clear_color_=0,color_mask_=0x01010101;
+    bool depth_test_=true;
     unsigned age_=0;
     // Bounds of the NV097 registers used by method(). Keep packets that
     // start outside a range but increment into it.
     static bool relevant(unsigned first,unsigned last){
-        return (first<=0x35c&&last>=0x210)||(first<=0x1524&&last>=0x1518)||
-               (first<=0x179c&&last>=0x1720)||(first<=0x1810&&last>=0x17fc)||
+        return (first<=0x35c&&last>=0x200)||(first<=0x1524&&last>=0x1518)||
+               (first<=0x179c&&last>=0x1720)||(first<=0x1818&&last>=0x17fc)||
                (first<=0x18cc&&last>=0x18c8)||(first<=0x194c&&last>=0x194c)||
-               (first<=0x1b20&&last>=0x1b00)||(first<=0x1ea4&&last>=0x1e9c);
+               (first<=0x1b20&&last>=0x1b00)||(first<=0x1d9c&&last>=0x1d90)||(first<=0x1ea4&&last>=0x1e9c);
     }
     void resolve(){
         if(pending_&&scene_.triangles)scene_.resolve(pixels_.data(),width_,height_);
@@ -166,8 +171,51 @@ class BootPresenter {
             out|=std::min(255u,(((sample>>s)&255)*((color>>s)&255))>>7)<<s;
         return out;
     }
+    bool bind_ui(vita_guest::PageTable& pages,BootTexture& t){
+        if(auto* s=hud_surfaces_.find(offset_)){
+            const unsigned fmt=(format_>>8)&255;
+            ++s->samples;
+            if(!s->valid||!s->quad_count||offset_==target_||
+               (fmt!=0x12&&fmt!=0x1e)||(size_>>16)!=s->w||(size_&65535)!=s->h||
+               (stride_>>16)!=s->pitch)return false;
+            t.src=reinterpret_cast<const uint8_t*>(s->pixels.data());
+            t.fmt=fmt;t.w=s->w;t.h=s->h;t.pitch=s->w*4;
+            t.live_surface=true;
+            return true;
+        }
+        return t.bind(pages,offset_,format_,size_,stride_,palette_);
+    }
+    void offscreen_quad(vita_guest::PageTable& pages,bool verified){
+        auto* s=hud_surfaces_.track(target_);
+        if(!s)return;
+        const bool replace=!blending_||(blend_src_==1&&blend_dst_==0);
+        const bool alpha=blending_&&blend_src_==0x302&&blend_dst_==0x303;
+        auto v=verts_;
+        for(const auto& p:v)for(float x:{p.x,p.y,p.u,p.v})
+            if(!std::isfinite(x)||std::abs(x)>16384){hud_surfaces_.invalidate(target_);return;}
+        if(!s->valid||!verified||depth_test_||scene_.depth_write||alpha_test_||
+           color_mask_!=0x01010101||(!replace&&!alpha)||!normalize_rect(v)){
+            hud_surfaces_.invalidate(target_);return;
+        }
+        BootTexture t;
+        if(enabled_&&texcoord_&&!bind_ui(pages,t)){hud_surfaces_.invalidate(target_);return;}
+        const auto& a=v[0];const auto& c=v[2];
+        const int x0=std::max(0,int(std::round(a.x))),x1=std::min(int(s->w),int(std::round(c.x)));
+        const int y0=std::max(0,int(std::round(a.y))),y1=std::min(int(s->h),int(std::round(c.y)));
+        const float du=(c.u-a.u)/(c.x-a.x),dv=(c.v-a.v)/(c.y-a.y);
+        // Restrict the software path to affine axis-aligned UV rectangles.
+        if(t.src&&(v[1].u!=a.u||v[3].u!=c.u||v[3].v!=a.v||v[1].v!=c.v)){
+            hud_surfaces_.invalidate(target_);return;
+        }
+        for(int y=y0;y<y1;++y)for(int x=x0;x<x1;++x){
+            auto& dst=s->pixels[y*s->w+x];
+            const auto src=t.src?modulate(t.sample(a.u+(x-a.x)*du,a.v+(y-a.y)*dv),color_):color_;
+            dst=replace?src:HudSurface::blend(src,dst);
+        }
+        ++s->quad_count;
+    }
     void quad(vita_guest::PageTable& pages,bool verified_screen=false){
-        if(target_!=back_){++ui_reject_target;return;}
+        if(target_!=back_){++ui_reject_target;offscreen_quad(pages,verified_screen);return;}
         const auto &a=verts_[0],&b=verts_[1],&c=verts_[2],&d=verts_[3];
         for(auto v:verts_)for(float f:{v.x,v.y,v.u,v.v})
             if(!std::isfinite(f)||std::abs(f)>16384){++skipped;return;}
@@ -189,11 +237,12 @@ class BootPresenter {
         const int y1=std::min(int(height_),int(std::round(std::max({a.y,b.y,c.y,d.y}))));
         if(x0>=x1||y0>=y1)return;
         BootTexture texture;
-        if(enabled_&&texcoord_&&!texture.bind(pages,offset_,format_,size_,stride_,palette_)){++skipped;++ui_reject_texture;last_ui_format=(format_>>8)&255;return;}
+        if(enabled_&&texcoord_&&!bind_ui(pages,texture)){++skipped;++ui_reject_texture;last_ui_format=(format_>>8)&255;return;}
         // Secondary render targets do not contain a guest CPU image.
-        if(texture.src&&std::find(targets_.begin(),targets_.begin()+targets_used_,offset_)!=
+        if(texture.src&&!texture.live_surface&&std::find(targets_.begin(),targets_.begin()+targets_used_,offset_)!=
            targets_.begin()+targets_used_){++skipped;++ui_reject_surface;return;}
         ++quads;
+        if(texture.live_surface)++hud_surfaces_.restored;
         if(texture.src)++textured;
 #ifdef TCNYC_USE_GXM
         if(scene_.native.active()){
@@ -222,7 +271,7 @@ class BootPresenter {
     bool inline_hud(vita_guest::PageTable& pages,const uint32_t* p,unsigned n){
         ++inline_packets;
         if(primitive_!=8){++inline_reject_primitive;return false;}
-        if(target_!=back_){++inline_reject_target;return false;}
+        if(target_!=back_){++inline_reject_target;if(auto* s=hud_surfaces_.track(target_))++s->inline_count;}
         if(scene_.depth_write){++inline_reject_depth;return false;}
         const auto stride=fx_.screen_stride(enabled_);
         if(!stride||!n||n%(4*stride)){
@@ -231,8 +280,11 @@ class BootPresenter {
             last_inline_uv=fx_.format[2];last_inline_color=fx_.format[3];
             return false;
         }
+        const auto* surface=target_!=back_?hud_surfaces_.find(target_):nullptr;
+        const unsigned w=surface?surface->w:width_,h=surface?surface->h:height_;
+        if(!w||!h)return false;
         for(unsigned i=0;i<n;i+=4*stride)
-            if(!fx_.screen_quad(p+i,stride,width_,height_)){++inline_reject_coords;return false;}
+            if(!fx_.screen_quad(p+i,stride,w,h)){++inline_reject_coords;return false;}
         const auto saved=verts_;const auto saved_color=color_;const auto saved_uv=texcoord_;
         texcoord_=enabled_;
         for(unsigned i=0;i<n;i+=4*stride){
@@ -249,6 +301,7 @@ class BootPresenter {
         return true;
     }
     void world_arrays(vita_guest::PageTable& pages,const uint32_t* values,unsigned count){
+        if(target_!=back_){if(auto* s=hud_surfaces_.track(target_))s->world_count+=count;hud_surfaces_.invalidate(target_);return;}
             if(!reuse_&&target_==back_&&primitive_==6&&enabled_){
                 // Do not replace additive lighting with its black RGB background.
                 if(blending_&&blend_dst_==1){scene_.reset_strip();return;}
@@ -272,8 +325,29 @@ class BootPresenter {
         switch(m){
         case 0x1720:case 0x172c:case 0x1730:case 0x176c:case 0x1770:case 0x1760:case 0x1e9c:case 0x1ea4:scene_.state(m,val);break;
         case 0x1810:world_arrays(pages,&val,1);break;
+        case 0x200:clip_x_=val;break;
+        case 0x204:clip_y_=val;break;
+        case 0x208:surface_fmt_=val;break;
+        case 0x20c:surface_pitch_=val;break;
+        case 0x30c:depth_test_=val!=0;break;
+        case 0x358:color_mask_=val;break;
+        case 0x1d90:clear_color_=val;break;
+        case 0x1d98:clear_x_=val;break;
+        case 0x1d9c:clear_y_=val;break;
+        case 0x1d94:
+            if(target_!=back_&&(val&0xf0)){
+                if(auto* s=hud_surfaces_.track(target_))
+                    s->clear(clip_x_,clip_y_,surface_fmt_,surface_pitch_,clear_x_,clear_y_,val,clear_color_);
+            }
+            break;
+        case 0x1800:case 0x1808:
+            if(target_!=back_){if(auto* s=hud_surfaces_.track(target_))++s->world_count;hud_surfaces_.invalidate(target_);}
+            break;
+        case 0x1818:if(target_!=back_)hud_surfaces_.invalidate(target_);break;
         case 0x210:
+            if(target_!=val)scene_.reset_strip();
             target_=val;
+            if(val&&val!=back_)hud_surfaces_.track(val);
             if(val&&val!=back_&&targets_used_<targets_.size()&&
                std::find(targets_.begin(),targets_.begin()+targets_used_,val)==targets_.begin()+targets_used_)
                 targets_[targets_used_++]=val;
@@ -308,6 +382,7 @@ class BootPresenter {
 #endif
             break;
         case 0x1524:
+            if(target_!=back_&&primitive_!=8)hud_surfaces_.invalidate(target_);
 #ifdef TCNYC_USE_GXM
             if(primitive_==6&&front_end&&!reuse_&&target_==back_&&!enabled_&&
                blending_&&blend_src_==0x302&&blend_dst_==0x303&&!scene_.depth_write)
@@ -365,6 +440,7 @@ public:
     unsigned last_inline_words=0,last_inline_pos=0,last_inline_uv=0,last_inline_color=0;
     unsigned ui_rect_reordered=0,ui_reject_rotated=0,ui_reject_target=0,ui_reject_texture=0,ui_reject_surface=0,last_ui_format=0;
     bool front_end=true;
+    const HudSurfaces& hud_surfaces()const{return hud_surfaces_;}
     static uint32_t abgr(uint32_t c){return 0xff000000u|((c&255)<<16)|(c&0xff00)|((c>>16)&255);}
 #ifdef TCNYC_USE_GXM
     NativeScene& native(){return scene_.native;}
@@ -406,7 +482,7 @@ public:
             width_=width;height_=height;target_=back_=back;
             quads=textured=skipped=inline_quads=vertices_=primitive_=0;
             immediate_screen_=true;
-            targets_used_=0;
+            targets_used_=0;hud_surfaces_.begin();
 #ifdef TCNYC_USE_GXM
             if(native().active())native().begin(reuse_,front_end);
             else
@@ -439,6 +515,7 @@ public:
             else if(m==0xb00)scene_.program(words+i,n);
             else if(m==0x1810&&!step)world_arrays(pages,words+i,n);
             else if(m==0x1818&&inline_hud(pages,words+i,n)){}
+            else if(m==0x1818&&target_!=back_)hud_surfaces_.invalidate(target_);
 #ifdef TCNYC_USE_GXM
             else if(m==0x1818&&native().active()&&front_end&&!reuse_&&target_==back_&&
                     blending_&&blend_src_==0x302&&!scene_.depth_write){

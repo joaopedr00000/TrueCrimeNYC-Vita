@@ -270,6 +270,37 @@ int main(){
         assert(unsafe.decode(ram,2,2,0,invalid.data(),invalid.size()));
         assert(unsafe.ui_rect_reordered==0&&unsafe.quads==0);
     }
+    {
+        HudSurface s;
+        assert(!s.clear(4u<<16,4u<<16,0x208,16,3u<<16,3u<<16,0xf0,0));
+        assert(s.clear(4u<<16,4u<<16,0x108,16,3u<<16,3u<<16,0xf0,0xff123456));
+        assert(s.valid&&s.pixels.size()==16&&s.pixels[15]==0xff123456);
+        assert(!s.clear(4u<<16,4u<<16,0x108,16,2u<<16,3u<<16,0xf0,0));
+        assert(!s.valid);
+        BootPresenter hud;hud.front_end=false;
+        const uint32_t commands[]={
+            0x140200,4u<<16,4u<<16,0x108,16,0x8000,
+            0x81d98,3u<<16,3u<<16,0x81d90,0,0xf0,
+            0x4030c,0,0x4035c,0,0x40304,0,0x41b0c,0,
+            0x417fc,8,0x4194c,0xff123456,
+            0x101518,0,0,0,0x3f800000,0x101518,0,0x40800000,0,0x3f800000,
+            0x101518,0x40800000,0x40800000,0,0x3f800000,0x101518,0x40800000,0,0,0x3f800000};
+        assert(hud.decode(ram,4,4,0,commands,std::size(commands)));
+        const auto& surfaces=hud.hud_surfaces();
+        assert(surfaces.used==1&&surfaces.surfaces[0].valid&&surfaces.surfaces[0].quad_count==1);
+        assert(surfaces.surfaces[0].pixels[15]==0xff123456);
+        const uint32_t compose[]={0x40210,0,0x81b00,0x8000,0x1229,0x41b0c,0x40000000,
+            0x41b10,16u<<16,0x41b1c,(4u<<16)|4,0x417fc,8,0x4194c,0x80808080,
+            0x818c8,0,0,0x101518,0,0,0,0x3f800000,
+            0x818c8,0,0x40800000,0x101518,0,0x40800000,0,0x3f800000,
+            0x818c8,0x40800000,0x40800000,0x101518,0x40800000,0x40800000,0,0x3f800000,
+            0x818c8,0x40800000,0,0x101518,0x40800000,0,0,0x3f800000};
+        assert(hud.decode(ram,4,4,0,compose,std::size(compose),false));
+        assert(surfaces.restored==1&&hud.pixels()[15]==0xff123456);
+        const uint32_t unknown[]={0x40210,0x8000,0x417fc,6,0x41810,0x02000000};
+        assert(hud.decode(ram,4,4,0,unknown,std::size(unknown),false));
+        assert(!surfaces.surfaces[0].valid);
+    }
     BootPresenter renderer;
     const uint32_t p[]={0x417fc,8,0x4194c,0xff123456,
         0x101518,0,0,0,0,0x101518,0,0x40000000,0,0,

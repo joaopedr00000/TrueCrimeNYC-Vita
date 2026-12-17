@@ -78,7 +78,7 @@ class NativeScene {
             if(candidate.frame<slot->frame)slot=&candidate;
         }
         auto& e=*slot;
-        if(same&&e.frame==frame_){++hits;dst=e.image;return true;}
+        if(same&&e.frame==frame_&&!t.live_surface){++hits;dst=e.image;return true;}
         uint32_t tag=0;
         if(t.world()){
             // Revalidate streamed texture storage after guest address reuse.
