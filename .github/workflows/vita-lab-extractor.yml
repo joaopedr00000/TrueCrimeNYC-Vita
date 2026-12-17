@@ -29,3 +29,5 @@ jobs:
           name: official-7zip-linux
           path: /tmp/7zip.tar.xz
           retention-days: 1
+
+# Refresh portable extractor for B42 validation.
